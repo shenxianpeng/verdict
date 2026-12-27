@@ -53,6 +53,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"^CMake Error at (?P<place>\S+:\d+).*$", Next::Message, true),
         // rustc; its last lines only count what came before
         rule(r"^(?P<text>error(?:\[E\d+\])?: .+)$", Next::Place, true),
+        rule(r"^SUMMARY: (?P<text>\w+Sanitizer: .+)$", Next::Same, false),
         // tests
         rule(r"^thread '(?P<place>[^']+)'.* panicked at (?P<at>\S+?):?$", Next::Message, false),
         rule(r"^(?P<place>\S+:\d+): Failure$", Next::Message, false),
@@ -178,6 +179,11 @@ mod tests {
         assert!(found.iter().all(|f| !f.certain));
         let places: Vec<_> = found.iter().map(|f| f.place.as_str()).collect();
         assert_eq!(places, ["a::b", "krate a::b", "krate a::c", ""]);
+    }
+
+    #[test]
+    fn sanitizers() {
+        assert_eq!(short("  #1 0x5 in main\nSUMMARY: AddressSanitizer: 7 byte(s) leaked"), [pair("", "AddressSanitizer: 7 byte(s) leaked")]);
     }
 
     #[test]
