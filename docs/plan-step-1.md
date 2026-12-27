@@ -59,3 +59,14 @@ therefore added to every later set.
 - A failure that the base revision has too is not the change's fault.
 - A timeout or a killed command is unknown, and is not kept.
 - Two processes that ask for the same thing at once run it once.
+
+A result also belongs to one build of this program. A run made with a build
+that did not follow the command was once kept with no inputs, and hid failures
+from later builds. So a run that shows no inputs is not kept either.
+
+## Left for later
+
+- Nothing removes old logs, results and workspaces.
+- With `outputs` kept, names that a check makes at random pile up in its list
+  of inputs. That is safe, but the list grows until the outputs are removed.
+- Results are looked up under the 50 newest sets of paths only.

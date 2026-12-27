@@ -6,9 +6,6 @@ use std::collections::BTreeMap;
 
 pub const FILE: &str = "verdict.toml";
 
-/// Raise this when a change to the engine makes kept results wrong.
-const ENGINE: u32 = 1;
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -83,7 +80,7 @@ impl Check {
         same.timeout = 0;
         same.outputs.sort();
         same.home.sort();
-        let text = serde_json::to_string(&(ENGINE, std::env::consts::ARCH, host, same)).unwrap();
+        let text = serde_json::to_string(&(std::env::consts::ARCH, host, same)).unwrap();
         crate::inputs::hash(text.as_bytes())
     }
 }

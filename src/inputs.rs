@@ -6,6 +6,7 @@ use anyhow::Result;
 use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Where a check sees the repository.
@@ -108,6 +109,11 @@ fn ctime(meta: &Metadata) -> i128 {
 pub fn inside(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(WORK)?;
     if rest.is_empty() { Some(rest) } else { rest.strip_prefix('/') }
+}
+
+/// The hash of a file outside the repository.
+pub fn content(path: &Path, store: &Store) -> Result<String> {
+    host_hash(&path.display().to_string(), &std::fs::metadata(path)?, store)
 }
 
 fn host_state(path: &str, how: Use, store: &Store) -> Result<String> {

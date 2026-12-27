@@ -44,6 +44,8 @@ pub struct Answer {
 pub struct Engine<'a> {
     pub repo: &'a Repo,
     pub store: Store,
+    /// The content of this program.
+    program: String,
 }
 
 /// What is known of one tree.
@@ -60,12 +62,15 @@ impl<'a> Engine<'a> {
         }
         // SQLite does not wait for others while it makes a new database.
         let _lock = lock(&repo.state.join("locks/open"), true)?;
-        Ok(Engine { repo, store: Store::open(&repo.state.join("results.db"))? })
+        let store = Store::open(&repo.state.join("results.db"))?;
+        let program = inputs::content(&std::env::current_exe()?, &store)?;
+        Ok(Engine { repo, store, program })
     }
 
     pub fn def(&self, check: &Check) -> String {
+        // Another build of this program may see less, or more, of what a check reads.
         let home = home().map(|h| h.display().to_string()).unwrap_or_default();
-        check.id(&[&path_variable(), &home, &sandbox::user()])
+        check.id(&[&self.program, &path_variable(), &home, &sandbox::user()])
     }
 
     /// `base` is the revision a failure is compared with.
@@ -189,6 +194,8 @@ impl<'a> Engine<'a> {
             End::Exit { code, paths } => (code, paths),
             End::Timeout => return unknown(format!("no result after {} s", check.timeout)),
         };
+        // Even an empty command needs a shell.
+        let traced = !paths.0.is_empty();
         let mut paths = workspace.done(&paths)?;
         if code == 128 + libc::SIGKILL {
             return unknown("the command was killed, perhaps for lack of memory".into());
@@ -204,7 +211,7 @@ impl<'a> Engine<'a> {
         }
         paths.simplify(check.trust_stat);
         // A name that is not UTF-8 cannot be looked up again.
-        let sure = !paths.0.iter().any(|line| line.contains('\u{fffd}')) && !inputs::host_changed_since(&paths, now);
+        let sure = traced && !paths.0.iter().any(|line| line.contains('\u{fffd}')) && !inputs::host_changed_since(&paths, now);
         let inputs = if sure {
             let states = inputs::states(&paths, manifest, &self.store)?;
             Some((paths, states))
