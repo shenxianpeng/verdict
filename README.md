@@ -49,7 +49,9 @@ Exit code: 0 passed or flaky, 1 the change's fault, 2 wrong use, 3 unknown,
 - What is not a file is not seen: the clock, random numbers, the number of
   processors. `verdict audit` is there to find checks that depend on them.
 - `/work` has no `.git`. Submodules and Git LFS are not supported.
-- A check cannot use `ptrace`, so LeakSanitizer and debuggers do not work.
+- Linux 5.19 or newer, with user namespaces. A check cannot use them itself.
+- Following a check costs time: on a build from nothing, 4% to 14% in the
+  measurements so far, most where a compiler asks for many paths.
 - Checks are isolated from each other and from mistakes. This is not a
   boundary against hostile code.
 - Results stay on one machine, in `.git/verdict`, and are not cleaned up yet.

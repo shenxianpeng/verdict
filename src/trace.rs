@@ -1,15 +1,21 @@
-//! Which paths a command and all it starts use: a seccomp filter stops them at
-//! each system call that names a path, and this process notes the path.
+//! Which paths a command and all it starts use: a seccomp filter holds them at
+//! each system call that names a path until this process has noted the path.
+//!
+//! Several threads do this, since a build stops here a million times. `ptrace`
+//! would need one thread for all, and would keep the command from using it.
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
 compile_error!("verdict runs on x86_64 Linux only, for now");
 
-use crate::inputs::{Paths, Use};
+use crate::inputs::{Use, WORK};
 use anyhow::{Result, bail};
 use libc::{c_int, c_long, c_void, pid_t};
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::io::{Error, Read};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 
 /// Where a call has its path: the argument that holds the directory, if any,
 /// and the argument that holds the path. Then what the call can tell.
@@ -72,6 +78,10 @@ const CALLS: &[Call] = &[
     Call(libc::SYS_renameat2, Some(2), 3, Look),
 ];
 
+/// What can put a link where a directory was.
+const MAKE_LINKS: [c_long; 7] =
+    [libc::SYS_symlink, libc::SYS_symlinkat, libc::SYS_link, libc::SYS_linkat, libc::SYS_rename, libc::SYS_renameat, libc::SYS_renameat2];
+
 const LISTS: [c_long; 2] = [libc::SYS_getdents, libc::SYS_getdents64];
 
 /// The newest call this file knows (mseal). A newer one could name a path in a
@@ -80,8 +90,9 @@ const NEWEST: u32 = 462;
 
 const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 
-/// Stops the caller, and all it starts, at the calls above. Cannot be undone.
-pub fn install_filter() -> Result<()> {
+/// Holds the caller, and all it starts, at the calls above. Cannot be undone.
+/// Returns where the calls can be received.
+pub fn install_filter() -> Result<OwnedFd> {
     use libc::{BPF_ABS, BPF_JEQ, BPF_JGT, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, sock_filter};
     let op = |code: u32, jt, jf, k| sock_filter { code: code as u16, jt, jf, k };
     let load = |offset| op(BPF_LD | BPF_W | BPF_ABS, 0, 0, offset);
@@ -95,92 +106,106 @@ pub fn install_filter() -> Result<()> {
     program.extend([equal(libc::SYS_io_uring_setup as u32, 0, 1), refuse(libc::ENOSYS)]);
     program.extend([equal(libc::SYS_open_by_handle_at as u32, 0, 1), refuse(libc::EPERM)]);
     for call in CALLS.iter().map(|call| call.0).chain(LISTS) {
-        program.extend([equal(call as u32, 0, 1), answer(libc::SECCOMP_RET_TRACE)]);
+        program.extend([equal(call as u32, 0, 1), answer(libc::SECCOMP_RET_USER_NOTIF)]);
     }
     program.push(answer(libc::SECCOMP_RET_ALLOW));
 
     let filter = libc::sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };
+    // With the second flag, only a signal that kills ends a call that is held.
+    let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER | libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
     unsafe {
-        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-            || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &filter as *const _ as *const c_void) != 0
-        {
-            bail!("seccomp: {}", Error::last_os_error());
+        let mut listener = libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as c_long;
+        if listener == 0 {
+            listener = libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, flags, &filter);
         }
+        if listener < 0 {
+            bail!("seccomp (Linux 5.19 or newer is needed): {}", Error::last_os_error());
+        }
+        Ok(OwnedFd::from_raw_fd(listener as c_int))
     }
-    Ok(())
 }
 
-pub struct Tracer {
+/// What a run shows, the same for every thread.
+pub struct View {
     /// `/proc` of the namespace this process is in.
     pub proc: OwnedFd,
     /// Places that are new for each run, or that hide what the host has there.
     pub skip: Vec<String>,
     /// Places inside `skip` that do show the host.
     pub except: Vec<String>,
-    pub paths: Paths,
 }
 
-/// Follows `pid`, which must not have started anything yet.
-pub fn attach(pid: pid_t) -> Result<()> {
-    let options = libc::PTRACE_O_TRACEFORK
-        | libc::PTRACE_O_TRACEVFORK
-        | libc::PTRACE_O_TRACECLONE
-        | libc::PTRACE_O_TRACEEXEC
-        | libc::PTRACE_O_TRACESECCOMP
-        | libc::PTRACE_O_EXITKILL;
-    if unsafe { libc::ptrace(libc::PTRACE_SEIZE, pid, 0, options as c_long) } != 0 {
-        bail!("ptrace: {}", Error::last_os_error());
+/// Notes paths until this process ends. Take what they noted from the tracers
+/// once every process of the command is gone.
+pub fn watch(listener: OwnedFd, view: View) -> Vec<Arc<Mutex<Tracer>>> {
+    let shared = Arc::new((listener, view, AtomicU64::new(0)));
+    // It makes the switch between two processes cheaper, where the kernel can.
+    unsafe { libc::ioctl(shared.0.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_SET_FLAGS, 1u64) };
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(16);
+    let start = || {
+        let tracer = Arc::new(Mutex::new(Tracer::default()));
+        let (own, shared) = (tracer.clone(), shared.clone());
+        std::thread::spawn(move || receive(&shared.0, &shared.1, &shared.2, &own));
+        tracer
+    };
+    (0..threads).map(|_| start()).collect()
+}
+
+fn receive(listener: &OwnedFd, view: &View, links_made: &AtomicU64, tracer: &Mutex<Tracer>) {
+    loop {
+        let mut call: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+        if unsafe { libc::ioctl(listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_RECV, &mut call) } != 0 {
+            match Error::last_os_error().raw_os_error() {
+                // The caller was killed before the call got here.
+                Some(libc::EINTR | libc::ENOENT) if !hung_up(listener) => continue,
+                _ => return,
+            }
+        }
+        tracer.lock().unwrap().call(view, links_made, call.pid as pid_t, call.data.nr as c_long, &call.data.args);
+        let mut go: libc::seccomp_notif_resp = unsafe { std::mem::zeroed() };
+        go.id = call.id;
+        go.flags = libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32;
+        // It fails if the caller was killed meanwhile.
+        unsafe { libc::ioctl(listener.as_raw_fd(), libc::SECCOMP_IOCTL_NOTIF_SEND, &mut go) };
     }
-    Ok(())
+}
+
+fn hung_up(listener: &OwnedFd) -> bool {
+    let mut poll = libc::pollfd { fd: listener.as_raw_fd(), events: 0, revents: 0 };
+    unsafe { libc::poll(&mut poll, 1, 0) };
+    poll.revents & libc::POLLHUP != 0
+}
+
+/// What one thread knows.
+#[derive(Default)]
+pub struct Tracer {
+    pub paths: HashMap<String, Vec<Use>>,
+    /// Paths noted before that lead only through what no command can change.
+    fixed: HashMap<String, Use>,
+    /// Directories that are not links, on the way to other paths.
+    dirs: HashSet<String>,
+    /// How many calls that make links there were when `dirs` was empty.
+    links_made: u64,
 }
 
 impl Tracer {
-    /// Runs until `init` and everything under it is gone; its wait status.
-    pub fn watch(&mut self, init: pid_t) -> Result<c_int> {
-        let mut result = None;
-        loop {
-            let mut status = 0;
-            let pid = unsafe { libc::waitpid(-1, &mut status, libc::__WALL) };
-            if pid < 0 {
-                match Error::last_os_error().raw_os_error() {
-                    Some(libc::EINTR) => continue,
-                    _ => break,
-                }
-            }
-            if !libc::WIFSTOPPED(status) {
-                if pid == init {
-                    result = Some(status);
-                }
-                continue;
-            }
-            let signal = libc::WSTOPSIG(status);
-            let mut request = libc::PTRACE_CONT;
-            let mut deliver = 0;
-            match status >> 16 {
-                libc::PTRACE_EVENT_SECCOMP => self.call(pid),
-                libc::PTRACE_EVENT_EXEC => self.started(pid),
-                libc::PTRACE_EVENT_STOP if signal != libc::SIGTRAP => request = libc::PTRACE_LISTEN,
-                0 => deliver = signal,
-                _ => {}
-            }
-            // It fails if the process was killed meanwhile, which is then the next event.
-            unsafe { libc::ptrace(request, pid, 0, deliver as c_long) };
-        }
-        result.ok_or_else(|| anyhow::anyhow!("lost the command"))
-    }
-
-    fn call(&mut self, pid: pid_t) {
-        let mut info: libc::ptrace_syscall_info = unsafe { std::mem::zeroed() };
-        let size = size_of_val(&info);
-        if unsafe { libc::ptrace(libc::PTRACE_GET_SYSCALL_INFO, pid, size, &mut info) } < 0 {
-            return;
-        }
-        let (number, args) = unsafe { (info.u.seccomp.nr as c_long, info.u.seccomp.args) };
+    fn call(&mut self, view: &View, links_made: &AtomicU64, pid: pid_t, number: c_long, args: &[u64; 6]) {
         if LISTS.contains(&number) {
-            if let Some(dir) = self.link(&format!("{pid}/fd/{}", args[0] as c_int)) {
-                self.note(&dir, Use::List);
+            if let Some(dir) = view.link(&format!("{pid}/fd/{}", args[0] as c_int)) {
+                self.note(view, &dir, Use::List);
             }
             return;
+        }
+        if MAKE_LINKS.contains(&number) {
+            links_made.fetch_add(1, SeqCst);
+        }
+        // A directory can become a link, but only when it is gone first. So once
+        // the call that makes the link is held here, nothing can take the place
+        // for a directory again.
+        let made = links_made.load(SeqCst);
+        if made != self.links_made {
+            self.links_made = made;
+            self.dirs.clear();
         }
         for Call(_, dir, path, how) in CALLS.iter().filter(|call| call.0 == number) {
             let Some(path) = read_string(pid, args[*path]) else { continue };
@@ -193,49 +218,100 @@ impl Tracer {
             } else {
                 let fd = dir.map(|dir| args[dir] as c_int).filter(|fd| *fd != libc::AT_FDCWD);
                 let start = fd.map_or(format!("{pid}/cwd"), |fd| format!("{pid}/fd/{fd}"));
-                let Some(start) = self.link(&start) else { continue };
+                let Some(start) = view.link(&start) else { continue };
                 format!("{start}/{path}")
             };
-            let full = self.through_proc(pid, full);
-            let last = self.walk(&full, *how);
+            let runs = [libc::SYS_execve, libc::SYS_execveat].contains(&number);
+            if !runs && self.fixed.get(&full).is_some_and(|known| known == how || *known == Look) {
+                continue;
+            }
+            let full = view.through_proc(pid, full);
+            let last = self.walk(view, &full, *how);
             let moves = [libc::SYS_rename, libc::SYS_renameat, libc::SYS_renameat2].contains(&number);
             if moves && std::fs::symlink_metadata(&last).is_ok_and(|meta| meta.is_dir()) {
                 // Its files are read later under names that say nothing.
-                self.note(&last, Use::Tree);
+                self.note(view, &last, Use::Tree);
             }
-            if [libc::SYS_execve, libc::SYS_execveat].contains(&number) {
-                self.script(last);
+            if runs {
+                self.helpers(view, last);
             }
         }
     }
 
-    /// The kernel itself opens the program that a script names.
-    fn script(&mut self, mut path: String) {
+    /// The kernel itself opens the program that a script names, and the one that
+    /// loads a program's libraries.
+    fn helpers(&mut self, view: &View, mut path: String) {
         for _ in 0..5 {
-            let mut head = [0; 256];
-            let read = std::fs::File::open(&path).and_then(|mut file| file.read(&mut head));
-            let Ok(length) = read else { return };
-            let Some(line) = head[..length].strip_prefix(b"#!") else { return };
-            let line = line.split(|b| *b == b'\n').next().unwrap_or_default();
-            let line = String::from_utf8_lossy(line);
-            let Some(program) = line.split_whitespace().next().filter(|p| p.starts_with('/')) else { return };
-            path = self.walk(program, Look);
+            let Some(helper) = helper(&path) else { return };
+            path = self.walk(view, &helper, Look);
         }
     }
 
-    /// And the one that loads a program's libraries.
-    fn started(&mut self, pid: pid_t) {
-        let Ok(maps) = std::fs::read_to_string(self.at(&format!("{pid}/maps"))) else { return };
-        let files: Vec<String> = maps.lines().filter_map(|line| line.find('/').map(|at| line[at..].to_string())).collect();
-        for file in files {
-            self.walk(&file, Look);
+    /// Notes a path with every link on the way to it, as they are now: the
+    /// command may have made some of them. Returns where it ends.
+    fn walk(&mut self, view: &View, path: &str, how: Use) -> String {
+        let mut todo: Vec<String> = path.split('/').rev().map(Into::into).collect();
+        let mut at = String::new();
+        let mut links = 0;
+        let mut fixed = true;
+        while let Some(part) = todo.pop() {
+            match part.as_str() {
+                "" | "." => continue,
+                ".." => {
+                    at.truncate(at.rfind('/').unwrap_or(0));
+                    continue;
+                }
+                _ => {}
+            }
+            at.push('/');
+            at.push_str(&part);
+            fixed &= !view.changeable(&at);
+            if self.dirs.contains(&at) {
+                continue;
+            }
+            match std::fs::read_link(&at) {
+                Ok(target) if links < 40 => {
+                    links += 1;
+                    self.note(view, &at, Exists);
+                    let target = target.to_string_lossy();
+                    let keep = if target.starts_with('/') { 0 } else { at.rfind('/').unwrap_or(0) };
+                    at.truncate(keep);
+                    todo.extend(target.split('/').rev().map(Into::into));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    while let Some(part) = todo.pop() {
+                        at = format!("{at}/{part}");
+                    }
+                }
+                // Not a link, and it has something below it.
+                Err(_) if !todo.is_empty() => {
+                    self.dirs.insert(at.clone());
+                }
+                _ => {}
+            }
+        }
+        if fixed {
+            self.fixed.insert(path.to_string(), how);
+        }
+        if at.is_empty() {
+            at.push('/');
+        }
+        self.note(view, &at, how);
+        at
+    }
+
+    fn note(&mut self, view: &View, path: &str, how: Use) {
+        if !view.own(path) {
+            match self.paths.get_mut(path) {
+                Some(uses) if uses.contains(&how) => {}
+                Some(uses) => uses.push(how),
+                None => drop(self.paths.insert(path.to_string(), vec![how])),
+            }
         }
     }
+}
 
-    fn at(&self, name: &str) -> String {
-        format!("/proc/self/fd/{}/{name}", self.proc.as_raw_fd())
-    }
-
+impl View {
     fn link(&self, name: &str) -> Option<String> {
         let name = CString::new(name).ok()?;
         let mut to = [0u8; libc::PATH_MAX as usize];
@@ -258,55 +334,42 @@ impl Tracer {
         path
     }
 
-    /// Notes a path with every link on the way to it, as they are now: the
-    /// command may have made some of them. Returns where it ends.
-    fn walk(&mut self, path: &str, how: Use) -> String {
-        let mut todo: Vec<String> = path.split('/').rev().map(Into::into).collect();
-        let mut at = String::new();
-        let mut links = 0;
-        while let Some(part) = todo.pop() {
-            match part.as_str() {
-                "" | "." => continue,
-                ".." => {
-                    at.truncate(at.rfind('/').unwrap_or(0));
-                    continue;
-                }
-                _ => {}
-            }
-            at = format!("{at}/{part}");
-            match std::fs::read_link(&at) {
-                Ok(target) if links < 40 => {
-                    links += 1;
-                    self.note(&at, Exists);
-                    let target = target.to_string_lossy();
-                    let keep = if target.starts_with('/') { 0 } else { at.rfind('/').unwrap_or(0) };
-                    at.truncate(keep);
-                    todo.extend(target.split('/').rev().map(Into::into));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    while let Some(part) = todo.pop() {
-                        at = format!("{at}/{part}");
-                    }
-                }
-                _ => {}
-            }
-        }
-        if at.is_empty() {
-            at.push('/');
-        }
-        self.note(&at, how);
-        at
+    /// Whether what stands there is only of this run.
+    fn own(&self, path: &str) -> bool {
+        self.skip.iter().any(|dir| below(path, dir)) && !self.except.iter().any(|dir| below(path, dir))
     }
 
-    fn note(&mut self, path: &str, how: Use) {
-        let under = |dirs: &[String]| dirs.iter().any(|dir| path.strip_prefix(dir.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
-        if !under(&self.skip) || under(&self.except) {
-            self.paths.add(path, how);
-        }
+    fn changeable(&self, path: &str) -> bool {
+        below(path, WORK) || self.own(path)
     }
 }
 
-/// A string in the memory of a stopped process.
+fn below(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The program that the kernel starts instead of a file, or together with it.
+fn helper(path: &str) -> Option<String> {
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    let text = |bytes: &[u8]| Some(String::from_utf8_lossy(bytes).into_owned()).filter(|name| name.starts_with('/'));
+    if let Some(line) = head.strip_prefix(b"#!") {
+        let line = line.split(|b| *b == b'\n').next()?.trim_ascii_start();
+        return text(line.split(|b| b.is_ascii_whitespace()).next()?);
+    }
+    // ELF, 64 bits, little-endian: a list of parts, one of them a name.
+    const NAME: u64 = 3;
+    let number = |at: usize, size: usize| Some(head.get(at..at + size)?.iter().rev().fold(0, |sum, b| sum << 8 | *b as u64));
+    if !head.starts_with(b"\x7fELF\x02\x01") {
+        return None;
+    }
+    let (parts, size, count) = (number(32, 8)? as usize, number(54, 2)? as usize, number(56, 2)? as usize);
+    let part = (0..count).map(|n| parts.saturating_add(n * size)).find(|at| number(*at, 4) == Some(NAME))?;
+    let start = number(part + 8, 8)? as usize;
+    text(head.get(start..)?.split(|b| *b == 0).next()?)
+}
+
+/// A string in the memory of a process.
 fn read_string(pid: pid_t, mut address: u64) -> Option<String> {
     let mut text = Vec::new();
     while address != 0 && text.len() < libc::PATH_MAX as usize {

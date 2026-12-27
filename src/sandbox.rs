@@ -5,8 +5,8 @@
 //! namespaces must be entered by a process with one thread.
 
 use crate::inputs::{Paths, WORK};
-use crate::trace::{self, Tracer};
-use anyhow::{Context, Result, anyhow, bail};
+use crate::trace::{self, View};
+use anyhow::{Context, Result, bail};
 use libc::{c_int, c_ulong};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +15,7 @@ use std::fs::{self, File};
 use std::io::{Error, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr::null;
@@ -89,36 +90,33 @@ pub fn main() -> Result<()> {
 
     enter(spec.network)?;
     let except = build_root(&spec)?;
-    let (ready, tell_ready) = pipe()?;
-    let (go, tell_go) = pipe()?;
+    let (ours, theirs) = UnixStream::pair()?;
 
-    let init = unsafe { libc::fork() };
+    // Not by unshare: a process that did that cannot have threads.
+    let init = unsafe { libc::syscall(libc::SYS_clone, libc::CLONE_NEWPID | libc::SIGCHLD, 0, 0, 0, 0) } as libc::pid_t;
     if init < 0 {
         bail!("fork: {}", Error::last_os_error());
     }
     if init == 0 {
-        drop((ready, tell_go));
-        let result = finish_root(&spec).and_then(|()| {
-            drop(tell_ready);
-            // Nothing runs before it can be followed.
-            File::from(go).read_exact(&mut [0]).map_err(|_| anyhow!("not followed"))?;
-            be_init(&spec, &log, &null_device)
-        });
-        let code = result.unwrap_or_else(|error| {
+        drop(ours);
+        let code = finish_root(&spec).and_then(|()| be_init(&spec, &log, &null_device, theirs)).unwrap_or_else(|error| {
             eprintln!("{error:#}");
             SETUP_FAILED
         });
         unsafe { libc::_exit(code) };
     }
-    drop((tell_ready, go));
-    let _ = File::from(ready).read(&mut [0]);
-    trace::attach(init)?;
-    File::from(tell_go).write_all(&[1])?;
-
+    drop(theirs);
     let mut skip: Vec<String> = ["/proc", "/sys", "/dev", "/tmp", "/run"].map(Into::into).into();
     skip.extend(spec.home.iter().chain(&spec.hide).map(|path| path.display().to_string()));
-    let mut tracer = Tracer { proc, skip, except, paths: Paths::default() };
-    let status = tracer.watch(init)?;
+    // None if the command could not be started.
+    let tracers = receive_fd(&ours).map(|listener| trace::watch(listener, View { proc, skip, except })).unwrap_or_default();
+
+    let mut status = 0;
+    while unsafe { libc::waitpid(init, &mut status, 0) } < 0 {
+        if Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            bail!("lost the command");
+        }
+    }
     if !libc::WIFEXITED(status) {
         bail!("the first process was killed");
     }
@@ -126,7 +124,13 @@ pub fn main() -> Result<()> {
     if code == SETUP_FAILED {
         bail!("could not start the command");
     }
-    serde_json::to_writer(std::io::stdout(), &Answer { code, paths: tracer.paths.text() })?;
+    let mut paths = Paths::default();
+    for tracer in &tracers {
+        for (path, uses) in &tracer.lock().unwrap().paths {
+            uses.iter().for_each(|how| paths.add(path, *how));
+        }
+    }
+    serde_json::to_writer(std::io::stdout(), &Answer { code, paths: paths.text() })?;
     Ok(())
 }
 
@@ -135,7 +139,7 @@ const SETUP_FAILED: i32 = 199;
 
 fn enter(network: bool) -> Result<()> {
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-    let mut spaces = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
+    let mut spaces = libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS;
     if !network {
         spaces |= libc::CLONE_NEWNET;
     }
@@ -228,13 +232,14 @@ fn finish_root(spec: &Spec) -> Result<()> {
     Ok(())
 }
 
-fn be_init(spec: &Spec, log: &File, null_device: &File) -> Result<i32> {
+fn be_init(spec: &Spec, log: &File, null_device: &File, tracer: UnixStream) -> Result<i32> {
     let command = unsafe { libc::fork() };
     if command == 0 {
-        let error = start(spec, log, null_device).unwrap_err();
+        let error = start(spec, log, null_device, tracer).unwrap_err();
         eprintln!("{error:#}");
         unsafe { libc::_exit(SETUP_FAILED) };
     }
+    drop(tracer);
     if command < 0 {
         bail!("fork: {}", Error::last_os_error());
     }
@@ -248,7 +253,7 @@ fn be_init(spec: &Spec, log: &File, null_device: &File) -> Result<i32> {
 }
 
 /// Becomes the command.
-fn start(spec: &Spec, log: &File, null_device: &File) -> Result<std::convert::Infallible> {
+fn start(spec: &Spec, log: &File, null_device: &File, tracer: UnixStream) -> Result<std::convert::Infallible> {
     let text = |s: &str| CString::new(s).context("a NUL in the command or its environment");
     let words = [text("sh")?, text("-c")?, text(&spec.run)?];
     let env = spec.env.iter().map(|(name, value)| text(&format!("{name}={value}"))).collect::<Result<Vec<_>>>()?;
@@ -266,7 +271,8 @@ fn start(spec: &Spec, log: &File, null_device: &File) -> Result<std::convert::In
         let errors = libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3);
         check(libc::syscall(libc::SYS_close_range, 3, c_int::MAX, libc::CLOSE_RANGE_CLOEXEC) as c_int, "close_range")?;
         check(libc::dup2(1, 2), "dup2")?;
-        let result = trace::install_filter();
+        // From here on, each path that is used waits for the tracer.
+        let result = trace::install_filter().and_then(|listener| send_fd(&tracer, &listener));
         if result.is_ok() {
             libc::execve(c"/bin/sh".as_ptr(), words.as_ptr(), env.as_ptr());
         }
@@ -366,10 +372,45 @@ fn c_path(path: &Path) -> Result<CString> {
     Ok(CString::new(path.as_os_str().as_encoded_bytes())?)
 }
 
-fn pipe() -> Result<(OwnedFd, OwnedFd)> {
-    let mut ends = [0; 2];
-    check(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, "pipe")?;
-    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+/// Room for one file descriptor, aligned as the kernel wants it.
+type Control = [u64; 4];
+
+fn message(byte: &mut libc::iovec, control: &mut Control) -> libc::msghdr {
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = byte;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<c_int>() as u32) } as usize;
+    message
+}
+
+fn send_fd(to: &UnixStream, fd: &OwnedFd) -> Result<()> {
+    let mut byte = [0u8];
+    let mut part = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+    let mut control = Control::default();
+    let message = message(&mut part, &mut control);
+    unsafe {
+        let head = &mut *libc::CMSG_FIRSTHDR(&message);
+        head.cmsg_level = libc::SOL_SOCKET;
+        head.cmsg_type = libc::SCM_RIGHTS;
+        head.cmsg_len = libc::CMSG_LEN(size_of::<c_int>() as u32) as usize;
+        libc::CMSG_DATA(head).cast::<c_int>().write_unaligned(fd.as_raw_fd());
+        check(libc::sendmsg(to.as_raw_fd(), &message, 0) as c_int, "sendmsg")
+    }
+}
+
+fn receive_fd(from: &UnixStream) -> Option<OwnedFd> {
+    let mut byte = [0u8];
+    let mut part = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+    let mut control = Control::default();
+    let mut message = message(&mut part, &mut control);
+    unsafe {
+        if libc::recvmsg(from.as_raw_fd(), &mut message, libc::MSG_CMSG_CLOEXEC) != 1 {
+            return None;
+        }
+        let head = libc::CMSG_FIRSTHDR(&message).as_ref()?;
+        Some(OwnedFd::from_raw_fd(libc::CMSG_DATA(head).cast::<c_int>().read_unaligned()))
+    }
 }
 
 fn check(result: c_int, what: &str) -> Result<()> {
