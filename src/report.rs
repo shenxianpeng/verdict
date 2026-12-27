@@ -1,5 +1,6 @@
 //! From a long log to what went wrong.
 
+use crate::inputs;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -83,6 +84,9 @@ pub fn findings(log: &[u8]) -> Vec<Finding> {
         let Some((rule, groups)) = RULES.iter().find_map(|rule| Some((rule, rule.pattern.captures(line.trim())?))) else { continue };
         let group = |name| groups.name(name).map_or("", |m| m.as_str()).to_string();
         let (mut place, mut message) = (group("place"), group("text"));
+        if let Some(inside) = inputs::inside(&place) {
+            place = inside.to_string();
+        }
         let below = || lines[number + 1..].iter().take(6);
         match rule.message {
             Next::Same => {}
@@ -163,7 +167,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].1.starts_with("assertion failed: x"));
         let log = "/work/t.cc:7: Failure\nExpected equality of these values:\n  1\n  2\n\n[  FAILED  ] a.b (0 ms)\n[  FAILED  ] a.b\n";
-        assert_eq!(short(log), [pair("/work/t.cc:7", "Expected equality of these values:; 1; 2"), pair("a.b", "")]);
+        assert_eq!(short(log), [pair("t.cc:7", "Expected equality of these values:; 1; 2"), pair("a.b", "")]);
         assert_eq!(short("FAILED tests/t.py::test_x - assert 1 == 2"), [pair("tests/t.py::test_x", "assert 1 == 2")]);
     }
 
