@@ -18,6 +18,8 @@ pub fn hash(bytes: &[u8]) -> String {
 /// How much of a path was used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Use {
+    /// What kind of thing stands there, and nothing of a file's content.
+    Exists = b'e' as isize,
     /// What stands there: a file's content, or that it is a directory.
     Look = b'r' as isize,
     /// The names in a directory.
@@ -33,6 +35,22 @@ pub struct Paths(pub BTreeSet<String>);
 impl Paths {
     pub fn add(&mut self, path: &str, how: Use) {
         self.0.insert(format!("{}{path}", how as u8 as char));
+    }
+
+    /// Whether a size or a time is all that was asked of a file is not known,
+    /// and they follow the content. So count the content, unless the check says
+    /// that it needs them only to see what changed.
+    pub fn simplify(&mut self, trust_stat: bool) {
+        let asked: Vec<String> = self.0.iter().filter(|line| line.starts_with('e')).cloned().collect();
+        for line in asked {
+            let read = format!("r{}", &line[1..]);
+            if !trust_stat {
+                self.0.remove(&line);
+                self.0.insert(read);
+            } else if self.0.contains(&read) {
+                self.0.remove(&line);
+            }
+        }
     }
 
     pub fn text(&self) -> String {
@@ -53,6 +71,7 @@ pub fn states(paths: &Paths, manifest: &Manifest, store: &Store) -> Result<Vec<S
             let how = match line.as_bytes()[0] {
                 b'l' => Use::List,
                 b't' => Use::Tree,
+                b'e' => Use::Exists,
                 _ => Use::Look,
             };
             let path = &line[1..];
@@ -106,6 +125,9 @@ fn host_state(path: &str, how: Use, store: &Store) -> Result<String> {
     }
     if !meta.is_file() {
         return Ok(link + "other");
+    }
+    if how == Use::Exists {
+        return Ok(format!("{link}{:o}", meta.mode() & 0o111));
     }
     Ok(format!("{link}{:o} {}", meta.mode() & 0o111, host_hash(path, &meta, store)?))
 }

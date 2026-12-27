@@ -100,6 +100,9 @@ impl<'a> Engine<'a> {
                 let new: Vec<Finding> = answer.findings.iter().filter(|f| !old.contains(&f.key())).cloned().collect();
                 if new.is_empty() {
                     answer.verdict = Verdict::BaseBroken;
+                    if answer.findings.iter().all(|f| f.place.is_empty()) {
+                        answer.note = Some("only the last lines of the logs were compared; no error in them names a place".into());
+                    }
                 } else {
                     answer.findings = new;
                     answer.note = Some("the base revision fails too, in another way".into());
@@ -199,6 +202,7 @@ impl<'a> Engine<'a> {
             paths.0.retain(|line| !line[1..].strip_prefix(&output).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
             paths.add(&output, Use::Tree);
         }
+        paths.simplify(check.trust_stat);
         // A name that is not UTF-8 cannot be looked up again.
         let sure = !paths.0.iter().any(|line| line.contains('\u{fffd}')) && !inputs::host_changed_since(&paths, now);
         let inputs = if sure {

@@ -141,6 +141,23 @@ fn a_file_is_an_input_under_any_name() {
 }
 
 #[test]
+fn a_size_is_an_input_unless_the_check_says_otherwise() {
+    let p = Project::new(&check("test $(stat -c %s f) -lt 9"), &[("f", "1")]);
+    p.expect("pass", false);
+    p.write("f", "much more than that");
+    p.expect("yours", false);
+
+    let p = Project::new(&(check("test -e f; test ! -x f; cat g") + "trust_stat = true\n"), &[("f", "1"), ("g", "")]);
+    p.expect("pass", false);
+    p.write("f", "2");
+    p.expect("pass", true);
+    fs::set_permissions(p.root.join("f"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(p.run()["reused"], false);
+    p.write("g", "2");
+    p.expect("pass", false);
+}
+
+#[test]
 fn where_a_link_leads_is_an_input() {
     let p = Project::new(&check("ln -s link made; grep -q good made/f"), &[("one/f", "good"), ("two/f", "bad")]);
     std::os::unix::fs::symlink("one", p.root.join("link")).unwrap();

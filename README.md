@@ -22,6 +22,7 @@ outputs = ["target"]           # kept from one run to the next
 home = [".cargo", ".rustup"]   # all that the check can see of $HOME
 env = { RUST_BACKTRACE = "0" }
 timeout = 600                  # seconds
+trust_stat = true              # see below
 network = false                # true: allowed, and then nothing is reused
 ```
 
@@ -31,6 +32,11 @@ test: FAIL, caused by this change (4.1 s)
   src/lib.rs:4:5: error[E0308]: mismatched types
   repeat: verdict run test   log: verdict log 3f0c2a91bd
 ```
+
+Every file that a check so much as asks about counts as read, since its size
+says something of its content. A build tool asks about all files to see which
+changed. For a check that uses sizes and times for nothing else, `trust_stat`
+makes only files that are opened count, and more results are reused.
 
 Exit code: 0 passed or flaky, 1 the change's fault, 2 wrong use, 3 unknown,
 4 the base revision is broken in the same way.

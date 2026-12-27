@@ -12,62 +12,64 @@ use std::io::{Error, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 
 /// Where a call has its path: the argument that holds the directory, if any,
-/// and the argument that holds the path.
-struct Call(c_long, Option<usize>, usize);
+/// and the argument that holds the path. Then what the call can tell.
+struct Call(c_long, Option<usize>, usize, Use);
+
+use Use::{Exists, Look};
 
 const CALLS: &[Call] = &[
-    Call(libc::SYS_open, None, 0),
-    Call(libc::SYS_creat, None, 0),
-    Call(libc::SYS_openat, Some(0), 1),
-    Call(libc::SYS_openat2, Some(0), 1),
-    Call(libc::SYS_stat, None, 0),
-    Call(libc::SYS_lstat, None, 0),
-    Call(libc::SYS_newfstatat, Some(0), 1),
-    Call(libc::SYS_statx, Some(0), 1),
-    Call(libc::SYS_statfs, None, 0),
-    Call(libc::SYS_access, None, 0),
-    Call(libc::SYS_faccessat, Some(0), 1),
-    Call(libc::SYS_faccessat2, Some(0), 1),
-    Call(libc::SYS_readlink, None, 0),
-    Call(libc::SYS_readlinkat, Some(0), 1),
-    Call(libc::SYS_execve, None, 0),
-    Call(libc::SYS_execveat, Some(0), 1),
-    Call(libc::SYS_chdir, None, 0),
-    Call(libc::SYS_getxattr, None, 0),
-    Call(libc::SYS_lgetxattr, None, 0),
-    Call(libc::SYS_listxattr, None, 0),
-    Call(libc::SYS_llistxattr, None, 0),
-    Call(libc::SYS_inotify_add_watch, None, 1),
+    Call(libc::SYS_open, None, 0, Look),
+    Call(libc::SYS_creat, None, 0, Look),
+    Call(libc::SYS_openat, Some(0), 1, Look),
+    Call(libc::SYS_openat2, Some(0), 1, Look),
+    Call(libc::SYS_stat, None, 0, Exists),
+    Call(libc::SYS_lstat, None, 0, Exists),
+    Call(libc::SYS_newfstatat, Some(0), 1, Exists),
+    Call(libc::SYS_statx, Some(0), 1, Exists),
+    Call(libc::SYS_statfs, None, 0, Exists),
+    Call(libc::SYS_access, None, 0, Exists),
+    Call(libc::SYS_faccessat, Some(0), 1, Exists),
+    Call(libc::SYS_faccessat2, Some(0), 1, Exists),
+    Call(libc::SYS_readlink, None, 0, Exists),
+    Call(libc::SYS_readlinkat, Some(0), 1, Exists),
+    Call(libc::SYS_execve, None, 0, Look),
+    Call(libc::SYS_execveat, Some(0), 1, Look),
+    Call(libc::SYS_chdir, None, 0, Exists),
+    Call(libc::SYS_getxattr, None, 0, Exists),
+    Call(libc::SYS_lgetxattr, None, 0, Exists),
+    Call(libc::SYS_listxattr, None, 0, Exists),
+    Call(libc::SYS_llistxattr, None, 0, Exists),
+    Call(libc::SYS_inotify_add_watch, None, 1, Exists),
     // These succeed or fail by what is there.
-    Call(libc::SYS_mkdir, None, 0),
-    Call(libc::SYS_mkdirat, Some(0), 1),
-    Call(libc::SYS_rmdir, None, 0),
-    Call(libc::SYS_unlink, None, 0),
-    Call(libc::SYS_unlinkat, Some(0), 1),
-    Call(libc::SYS_symlink, None, 1),
-    Call(libc::SYS_symlinkat, Some(1), 2),
-    Call(libc::SYS_truncate, None, 0),
-    Call(libc::SYS_chmod, None, 0),
-    Call(libc::SYS_fchmodat, Some(0), 1),
-    Call(libc::SYS_fchmodat2, Some(0), 1),
-    Call(libc::SYS_chown, None, 0),
-    Call(libc::SYS_lchown, None, 0),
-    Call(libc::SYS_fchownat, Some(0), 1),
-    Call(libc::SYS_utime, None, 0),
-    Call(libc::SYS_utimes, None, 0),
-    Call(libc::SYS_futimesat, Some(0), 1),
-    Call(libc::SYS_utimensat, Some(0), 1),
+    Call(libc::SYS_mkdir, None, 0, Exists),
+    Call(libc::SYS_mkdirat, Some(0), 1, Exists),
+    Call(libc::SYS_rmdir, None, 0, Exists),
+    Call(libc::SYS_unlink, None, 0, Exists),
+    Call(libc::SYS_unlinkat, Some(0), 1, Exists),
+    Call(libc::SYS_symlink, None, 1, Exists),
+    Call(libc::SYS_symlinkat, Some(1), 2, Exists),
+    Call(libc::SYS_truncate, None, 0, Exists),
+    Call(libc::SYS_chmod, None, 0, Exists),
+    Call(libc::SYS_fchmodat, Some(0), 1, Exists),
+    Call(libc::SYS_fchmodat2, Some(0), 1, Exists),
+    Call(libc::SYS_chown, None, 0, Exists),
+    Call(libc::SYS_lchown, None, 0, Exists),
+    Call(libc::SYS_fchownat, Some(0), 1, Exists),
+    Call(libc::SYS_utime, None, 0, Exists),
+    Call(libc::SYS_utimes, None, 0, Exists),
+    Call(libc::SYS_futimesat, Some(0), 1, Exists),
+    Call(libc::SYS_utimensat, Some(0), 1, Exists),
     // Both paths of a call that gives a file another name.
-    Call(libc::SYS_link, None, 0),
-    Call(libc::SYS_link, None, 1),
-    Call(libc::SYS_linkat, Some(0), 1),
-    Call(libc::SYS_linkat, Some(2), 3),
-    Call(libc::SYS_rename, None, 0),
-    Call(libc::SYS_rename, None, 1),
-    Call(libc::SYS_renameat, Some(0), 1),
-    Call(libc::SYS_renameat, Some(2), 3),
-    Call(libc::SYS_renameat2, Some(0), 1),
-    Call(libc::SYS_renameat2, Some(2), 3),
+    Call(libc::SYS_link, None, 0, Look),
+    Call(libc::SYS_link, None, 1, Look),
+    Call(libc::SYS_linkat, Some(0), 1, Look),
+    Call(libc::SYS_linkat, Some(2), 3, Look),
+    Call(libc::SYS_rename, None, 0, Look),
+    Call(libc::SYS_rename, None, 1, Look),
+    Call(libc::SYS_renameat, Some(0), 1, Look),
+    Call(libc::SYS_renameat, Some(2), 3, Look),
+    Call(libc::SYS_renameat2, Some(0), 1, Look),
+    Call(libc::SYS_renameat2, Some(2), 3, Look),
 ];
 
 const LISTS: [c_long; 2] = [libc::SYS_getdents, libc::SYS_getdents64];
@@ -180,7 +182,7 @@ impl Tracer {
             }
             return;
         }
-        for Call(_, dir, path) in CALLS.iter().filter(|call| call.0 == number) {
+        for Call(_, dir, path, how) in CALLS.iter().filter(|call| call.0 == number) {
             let Some(path) = read_string(pid, args[*path]) else { continue };
             // An empty path is a file that was opened, and noted, before.
             if path.is_empty() {
@@ -195,7 +197,7 @@ impl Tracer {
                 format!("{start}/{path}")
             };
             let full = self.through_proc(pid, full);
-            let last = self.walk(&full);
+            let last = self.walk(&full, *how);
             let moves = [libc::SYS_rename, libc::SYS_renameat, libc::SYS_renameat2].contains(&number);
             if moves && std::fs::symlink_metadata(&last).is_ok_and(|meta| meta.is_dir()) {
                 // Its files are read later under names that say nothing.
@@ -217,7 +219,7 @@ impl Tracer {
             let line = line.split(|b| *b == b'\n').next().unwrap_or_default();
             let line = String::from_utf8_lossy(line);
             let Some(program) = line.split_whitespace().next().filter(|p| p.starts_with('/')) else { return };
-            path = self.walk(program);
+            path = self.walk(program, Look);
         }
     }
 
@@ -226,7 +228,7 @@ impl Tracer {
         let Ok(maps) = std::fs::read_to_string(self.at(&format!("{pid}/maps"))) else { return };
         let files: Vec<String> = maps.lines().filter_map(|line| line.find('/').map(|at| line[at..].to_string())).collect();
         for file in files {
-            self.walk(&file);
+            self.walk(&file, Look);
         }
     }
 
@@ -258,7 +260,7 @@ impl Tracer {
 
     /// Notes a path with every link on the way to it, as they are now: the
     /// command may have made some of them. Returns where it ends.
-    fn walk(&mut self, path: &str) -> String {
+    fn walk(&mut self, path: &str, how: Use) -> String {
         let mut todo: Vec<String> = path.split('/').rev().map(Into::into).collect();
         let mut at = String::new();
         let mut links = 0;
@@ -275,7 +277,7 @@ impl Tracer {
             match std::fs::read_link(&at) {
                 Ok(target) if links < 40 => {
                     links += 1;
-                    self.note(&at, Use::Look);
+                    self.note(&at, Exists);
                     let target = target.to_string_lossy();
                     let keep = if target.starts_with('/') { 0 } else { at.rfind('/').unwrap_or(0) };
                     at.truncate(keep);
@@ -292,7 +294,7 @@ impl Tracer {
         if at.is_empty() {
             at.push('/');
         }
-        self.note(&at, Use::Look);
+        self.note(&at, how);
         at
     }
 

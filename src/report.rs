@@ -57,10 +57,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"^(?P<place>\S+:\d+): Failure$", Next::Message, false),
         rule(r"^\[  FAILED  \] (?P<place>[\w/]+\.[\w/]+)(?:, where .*)?(?: \(\d+ ms\))?$", Next::Same, false),
         rule(r"^(?:FAILED|ERROR) (?P<place>\S+::\S+|\S+\.py)(?: - (?P<text>.+))?$", Next::Same, false),
-        rule(r"^\s*--- FAIL: (?P<place>\S+)", Next::Same, false),
+        rule(r"^--- FAIL: (?P<place>\S+)", Next::Same, false),
         rule(r"^test (?P<place>\S+) \.\.\. FAILED$", Next::Same, false),
-        rule(r"^\s*\d+ - (?P<place>\S+) \((?P<text>Failed|SEGFAULT|Timeout|Subprocess aborted|Not Run|ILLEGAL|Child aborted)\)", Next::Same, false),
-        rule(r"^\s+● (?P<place>.+ › .+)$", Next::Same, false),
+        rule(r"^\d+ - (?P<place>\S+) \((?P<text>Failed|SEGFAULT|Timeout|Subprocess aborted|Not Run|ILLEGAL|Child aborted)\)", Next::Same, false),
+        rule(r"^FAIL \[\s*[\d.]+s\] \(\s*\d+/\d+\) (?P<place>\S+ \S+)$", Next::Same, false),
+        rule(r"^● (?P<place>.+ › .+)$", Next::Same, false),
         rule(r"^(?P<text>(?:\w+\.)*\w*(?:Error|Exception): .+)$", Next::Same, false),
     ]
 });
@@ -79,15 +80,20 @@ pub fn findings(log: &[u8]) -> Vec<Finding> {
         if SUM.is_match(line) {
             continue;
         }
-        let Some((rule, groups)) = RULES.iter().find_map(|rule| Some((rule, rule.pattern.captures(line)?))) else { continue };
+        let Some((rule, groups)) = RULES.iter().find_map(|rule| Some((rule, rule.pattern.captures(line.trim())?))) else { continue };
         let group = |name| groups.name(name).map_or("", |m| m.as_str()).to_string();
         let (mut place, mut message) = (group("place"), group("text"));
         let below = || lines[number + 1..].iter().take(6);
         match rule.message {
             Next::Same => {}
             Next::Message => {
-                message =
-                    below().skip_while(|l| l.trim().is_empty()).take(3).take_while(|l| !l.trim().is_empty()).map(|l| l.trim()).collect::<Vec<_>>().join("; ");
+                message = below()
+                    .skip_while(|l| l.trim().is_empty())
+                    .take(3)
+                    .take_while(|l| !l.trim().is_empty() && !l.trim().starts_with("note: "))
+                    .map(|l| l.trim())
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 if !group("at").is_empty() {
                     message = format!("{} ({})", message, group("at"));
                 }
@@ -99,16 +105,19 @@ pub fn findings(log: &[u8]) -> Vec<Finding> {
             }
         }
         message = shorten(&message);
-        let known = found.iter().any(|f| f.place == place && (f.message == message || message.is_empty()));
         // The same failure is often told twice, in full and then in a list.
+        let known = found.iter().any(|f| match message.is_empty() {
+            true => place == f.place || place.ends_with(&format!(" {}", f.place)),
+            false => f.place == place && f.message == message,
+        });
         if !known {
-            found.push(Finding { place, message, certain: rule.certain });
+            found.retain(|f| f.place != place || !f.message.is_empty());
+            // An error that names no place is often the end of a run of tests.
+            let certain = rule.certain && !place.is_empty();
+            found.push(Finding { place, message, certain });
         }
     }
-    let told = found.iter().any(|f| !f.message.is_empty() && !f.certain);
-    if told {
-        found.retain(|f| f.certain || !f.message.is_empty());
-    }
+    found.sort_by_key(|f| (f.place.is_empty(), !f.certain, f.message.is_empty()));
     if found.is_empty() {
         let last: Vec<&str> = lines.iter().rev().filter(|l| !l.trim().is_empty()).take(5).copied().collect();
         let message = last.into_iter().rev().map(|l| shorten(l.trim())).collect::<Vec<_>>().join("\n");
@@ -154,8 +163,17 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].1.starts_with("assertion failed: x"));
         let log = "/work/t.cc:7: Failure\nExpected equality of these values:\n  1\n  2\n\n[  FAILED  ] a.b (0 ms)\n[  FAILED  ] a.b\n";
-        assert_eq!(short(log), [pair("/work/t.cc:7", "Expected equality of these values:; 1; 2")]);
+        assert_eq!(short(log), [pair("/work/t.cc:7", "Expected equality of these values:; 1; 2"), pair("a.b", "")]);
         assert_eq!(short("FAILED tests/t.py::test_x - assert 1 == 2"), [pair("tests/t.py::test_x", "assert 1 == 2")]);
+    }
+
+    #[test]
+    fn indented_by_nextest() {
+        let log = "        FAIL [   0.1s] (1/2) krate a::b\n  stderr ───\n\n    thread 'a::b' (7) panicked at src/a.rs:9:5:\n    boom\n\n        FAIL [   0.1s] (2/2) krate a::c\n     Summary [ 1s]\n        FAIL [   0.1s] (1/2) krate a::b\nerror: test run failed\n";
+        let found = findings(log.as_bytes());
+        assert!(found.iter().all(|f| !f.certain));
+        let places: Vec<_> = found.iter().map(|f| f.place.as_str()).collect();
+        assert_eq!(places, ["a::b", "krate a::b", "krate a::c", ""]);
     }
 
     #[test]

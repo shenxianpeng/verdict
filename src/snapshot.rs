@@ -176,12 +176,13 @@ impl Manifest {
         }
         if let Some(names) = self.dirs.get(&at) {
             return match how {
-                Use::Look => way + "dir",
+                Use::Look | Use::Exists => way + "dir",
                 Use::List => way + "list " + &inputs::hash(names.join("\0").as_bytes()),
                 Use::Tree => way + "tree " + &self.below(&at),
             };
         }
         match self.files.get(&at) {
+            Some(entry) if how == Use::Exists => way + &format!("{:?}", entry.mode),
             Some(entry) => way + &format!("{:?} {}", entry.mode, entry.blob),
             None => way + "absent",
         }
@@ -231,6 +232,7 @@ mod tests {
         assert_eq!(m.state("up/passwd", Use::Look), "up>../etc\noutside");
         assert_eq!(m.state("src/none/x", Use::Look), "absent");
         assert_eq!(m.state("src/a.c/x", Use::Look), "absent");
+        assert_eq!(m.state("link/b.c", Use::Exists), "link>src/deep\nFile");
         assert_eq!(m.state("src", Use::Look), "dir");
         assert_eq!(m.state("", Use::Look), "dir");
     }

@@ -35,6 +35,10 @@ pub struct Check {
     /// Seconds.
     #[serde(default = "ten_minutes")]
     pub timeout: u64,
+    /// The check asks for the size and times of a file only to see whether it
+    /// changed, as build tools do. A file it does not read then does not count.
+    #[serde(default)]
+    pub trust_stat: bool,
     /// A check that may use the network is run each time.
     #[serde(default)]
     pub network: bool,
