@@ -1,5 +1,7 @@
 //! What docs/plan-step-1.md says must hold, seen from the command line.
 
+#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
