@@ -4,13 +4,13 @@
   "retryable": false,
   "next": {
     "action": "repair",
-    "ref": "refs/verdict/next",
     "command": [
       "verdict",
       "submit",
       "--repairs",
       "i-1"
-    ]
+    ],
+    "ref": "refs/verdict/next"
   },
   "change": "c-1",
   "incident": "i-1",
@@ -22,10 +22,10 @@
         {
           "test": "tests/t.py::test_x",
           "message": "assert 1 == 2",
-          "fingerprint": "v1:ac0e548056589639"
+          "fingerprint": "v1:0bcadd0521d9b26c"
         }
       ],
-      "log": "362b5d9537"
+      "log": "eb962f8936"
     }
   ]
 }

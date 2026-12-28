@@ -44,11 +44,14 @@ pub struct Reply {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// Where it conflicts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 impl Reply {
     pub fn new(end: End) -> Self {
-        Reply { end, check: None, findings: vec![], note: None, log: None }
+        Reply { end, check: None, findings: vec![], note: None, log: None, files: vec![] }
     }
 }
 
@@ -63,6 +66,15 @@ pub struct Incident {
     pub agent: String,
     #[serde(skip)]
     asked: f64,
+}
+
+/// What an agent says of its change. Kept, and never used to decide.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Claims {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent: Option<String>,
 }
 
 pub enum Submitted {
@@ -94,10 +106,14 @@ impl Queue {
                agent TEXT NOT NULL, opened REAL NOT NULL, asked REAL NOT NULL, closed REAL);
              CREATE TABLE IF NOT EXISTS batches (id INTEGER PRIMARY KEY, size INTEGER NOT NULL, seconds REAL NOT NULL);",
         )?;
+        // One that an older version made.
+        if db.prepare("SELECT claims FROM changes").is_err() {
+            db.execute_batch("ALTER TABLE changes ADD COLUMN claims TEXT")?;
+        }
         Ok(Queue(db))
     }
 
-    pub fn submit(&mut self, agent: &str, topic: &str, commit: &str, repairs: Option<i64>) -> Result<Submitted> {
+    pub fn submit(&mut self, agent: &str, topic: &str, commit: &str, repairs: Option<i64>, claims: &Claims) -> Result<Submitted> {
         let seconds = self.batch_seconds()?;
         let size = self.batch_size()?;
         // At once, so that two submissions of one agent cannot both take the last place.
@@ -114,8 +130,8 @@ impl Queue {
             return Ok(Submitted::TooMany { open, seconds });
         }
         db.execute(
-            "INSERT INTO changes (agent, topic, commit_id, repairs, submitted) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![agent, topic, commit, repairs, now()],
+            "INSERT INTO changes (agent, topic, commit_id, repairs, submitted, claims) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![agent, topic, commit, repairs, now(), serde_json::to_string(claims)?],
         )?;
         let id = db.last_insert_rowid();
         let ahead: i64 = db.query_row("SELECT count(*) FROM changes WHERE reply IS NULL AND repairs IS NULL AND id < ?1", [id], |row| row.get(0))?;
@@ -270,16 +286,16 @@ mod tests {
     #[test]
     fn an_agent_has_three_places_and_newer_replaces_older() {
         let (_dir, mut q) = queue();
-        let first = id(q.submit("a", "1", "x", None).unwrap());
+        let first = id(q.submit("a", "1", "x", None, &Claims::default()).unwrap());
         for topic in ["2", "3"] {
-            id(q.submit("a", topic, "x", None).unwrap());
+            id(q.submit("a", topic, "x", None, &Claims::default()).unwrap());
         }
-        assert!(matches!(q.submit("a", "4", "x", None).unwrap(), Submitted::TooMany { open, .. } if open.len() == 3));
-        let newer = id(q.submit("a", "1", "y", None).unwrap());
+        assert!(matches!(q.submit("a", "4", "x", None, &Claims::default()).unwrap(), Submitted::TooMany { open, .. } if open.len() == 3));
+        let newer = id(q.submit("a", "1", "y", None, &Claims::default()).unwrap());
         assert!(!q.waits(first).unwrap() && q.waits(newer).unwrap());
-        id(q.submit("b", "4", "x", None).unwrap());
+        id(q.submit("b", "4", "x", None, &Claims::default()).unwrap());
         // A repair always has a place.
-        id(q.submit("a", "4", "x", Some(1)).unwrap());
+        id(q.submit("a", "4", "x", Some(1), &Claims::default()).unwrap());
         assert_eq!(q.next(9).unwrap().len(), 4);
     }
 
@@ -289,7 +305,7 @@ mod tests {
         assert_eq!(q.batch_size().unwrap(), 32);
         for (end, size) in [(End::Accepted, 32), (End::Refused, 8)] {
             for n in 0..50 {
-                let id = id(q.submit(&format!("{n}"), "t", "x", None).unwrap());
+                let id = id(q.submit(&format!("{n}"), "t", "x", None, &Claims::default()).unwrap());
                 q.finish(id, &Reply::new(end)).unwrap();
             }
             assert_eq!(q.batch_size().unwrap(), size);
@@ -297,10 +313,22 @@ mod tests {
     }
 
     #[test]
+    fn an_older_queue_can_still_be_read() {
+        let (dir, q) = queue();
+        q.0.execute_batch("ALTER TABLE changes DROP COLUMN claims; INSERT INTO changes (agent, topic, commit_id, submitted, reply) VALUES ('a', 't', 'x', 0, '{\"end\":\"conflict\",\"findings\":[]}')").unwrap();
+        let mut q = Queue::open(&dir.path().join("q.db")).unwrap();
+        assert_eq!(q.reply(1).unwrap().unwrap().1.unwrap().end, End::Conflict);
+        let claims = Claims { model: Some("m".into()), intent: None };
+        let id = id(q.submit("a", "t", "x", None, &claims).unwrap());
+        let kept: String = q.0.query_row("SELECT claims FROM changes WHERE id = ?1", [id], |row| row.get(0)).unwrap();
+        assert_eq!(kept, r#"{"model":"m"}"#);
+    }
+
+    #[test]
     fn a_slow_repair_goes_to_the_next_agent() {
         let (_dir, mut q) = queue();
         for agent in ["a", "b"] {
-            id(q.submit(agent, "t", "x", None).unwrap());
+            id(q.submit(agent, "t", "x", None, &Claims::default()).unwrap());
         }
         q.open_incident("c", &[], None, "tip").unwrap();
         let mut incident = q.incident().unwrap().unwrap();

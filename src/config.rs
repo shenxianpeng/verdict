@@ -59,8 +59,8 @@ impl Config {
         let config: Config = toml::from_str(text).context(FILE)?;
         for (name, check) in &config.check {
             let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-            if name.is_empty() || !name.chars().all(plain) {
-                bail!("{FILE}: check name {name:?} may hold only letters, digits, - and _");
+            if name.is_empty() || name.starts_with('-') || !name.chars().all(plain) {
+                bail!("{FILE}: check name {name:?} may hold only letters, digits, - and _, and not begin with -");
             }
             for dir in check.outputs.iter().chain(&check.home) {
                 let inside = !dir.is_empty() && dir.split('/').all(|part| !matches!(part, "" | "." | ".."));

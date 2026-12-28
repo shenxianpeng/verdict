@@ -1,6 +1,9 @@
 # The protocol between Verdict and agents, version 1
 
-Draft. Nothing of it is in the engine yet; `--json` still prints the older form.
+Draft: fields may still change until it is released. `verdict --protocol 1 ...`, or
+`VERDICT_PROTOCOL=1`, gives it for `run`, `submit` and `wait`, and for a wrong
+request. The gate does not exist yet, so these are never sent so far: `stopped`,
+`needs_approval`, `add_test` and `seen`.
 
 Each answer is one JSON object, the same on the command line and over MCP:
 [schema](verdict-1.schema.json), [examples](examples).
@@ -54,13 +57,15 @@ the result is `passed`.
 ## Fingerprints
 
 `fingerprint` is the same for the same problem, whoever asks and wherever the
-line moved. Version `v1` is the first 16 hex digits of the SHA-256 of two lines:
+line moved. Version `v1` is the first 16 hex digits of the BLAKE3 hash of two lines:
 
 1. the file, from the root of the repository and without line and column, or the
    name of the test;
-2. the message, without places such as `src/a.c:3:20`, with `#` for each number
-   that stands alone, and with runs of white space as one space. Names and codes
-   keep their digits: `x1`, `test_2`, `E0308`.
+2. the message, without places such as `src/a.c:3:20`, with `#` for each
+   word that begins with a digit, and with runs of white space as one space. Names
+   and codes keep their digits: `x1`, `test_2`, `E0308`.
+
+A home directory in either is `~`.
 
 The name of the check is not part of it, so an error that two checks report is
 one problem. A log that names no problem gives `check NAME` instead of the two
@@ -94,13 +99,17 @@ that no name can turn into shell code.
 
 ## Over MCP
 
+`verdict mcp`, started in the working tree, answers on standard input and output.
+It speaks MCP 2026-07-28, and 2025-11-25 and 2025-06-18 for older clients.
+
 The tools are `run`, `submit`, `wait` and `log`. The first three return this
 object as `structuredContent`, and as text for older clients; `log` returns text.
 The schema is their `outputSchema`. `next` then has `tool` and `arguments` in
 place of `command`.
 
 Only `result: "error"` sets `isError`. A failed check is an answer, not an error.
-`wait` returns `queued` after at most 50 seconds, so no call has to stay open.
+`wait` returns `queued` after at most 50 seconds, since many clients give up after
+60. `run` returns when the checks are done; for long ones, `submit` and `wait`.
 
 ## Versions
 

@@ -19,7 +19,7 @@
           "file": "src/queue.rs",
           "line": 88,
           "message": "no test fails when `>=` becomes `>`",
-          "fingerprint": "v1:c6a0ceb4682adea2"
+          "fingerprint": "v1:902ede870f67cc02"
         }
       ]
     }

@@ -20,10 +20,10 @@
           "line": 3,
           "column": 20,
           "message": "error: ‘x1’ undeclared (first use in this function)",
-          "fingerprint": "v1:50a094ae9798261b"
+          "fingerprint": "v1:3b9dd8e585f1dfc4"
         }
       ],
-      "log": "e89659f3e2"
+      "log": "906f01249e"
     }
   ],
   "counts": {

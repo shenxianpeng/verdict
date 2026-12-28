@@ -4,11 +4,11 @@
   "retryable": false,
   "next": {
     "action": "merge",
-    "ref": "refs/verdict/next",
     "command": [
       "verdict",
       "submit"
-    ]
+    ],
+    "ref": "refs/verdict/next"
   },
   "change": "c-5",
   "files": [

@@ -44,6 +44,9 @@ Exit code: 0 passed or flaky, 1 the change's fault, 2 wrong use, 3 unknown,
 `verdict explain CHECK` says which files are the reason for a new run.
 `verdict audit` runs checks that would be reused, and compares.
 
+Agents can ask for one JSON object instead, with what to do next, on the command
+line (`--protocol 1`) or over MCP (`verdict mcp`): [the protocol](docs/protocol/README.md).
+
 ## Many agents at once
 
 ```console
