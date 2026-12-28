@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import time
 
@@ -108,6 +109,10 @@ class Shadow:
             return
         self.git("checkout", "-q", "--detach", "-f", commit)
         self.git("clean", "-qffdx")
+        # This runs outside of the sandbox, and both can name programs to start.
+        for name in (".cargo", "rust-toolchain", "rust-toolchain.toml"):
+            path = self.repo / name
+            shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
         done = sh("cargo", "fetch", "-q", "--locked", cwd=self.repo, ok=False)
         if done.returncode:
             # What a check says then is the answer.
