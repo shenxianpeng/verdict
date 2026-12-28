@@ -1,0 +1,9 @@
+{
+  "protocol": "verdict/1",
+  "result": "replaced",
+  "retryable": false,
+  "next": {
+    "action": "done"
+  },
+  "change": "c-9"
+}

@@ -1,0 +1,27 @@
+{
+  "protocol": "verdict/1",
+  "result": "base_broken",
+  "retryable": false,
+  "next": {
+    "action": "leave"
+  },
+  "checks": [
+    {
+      "name": "unit",
+      "result": "base_broken",
+      "problems": [
+        {
+          "test": "tests/t.py::test_x",
+          "message": "assert 1 == 2",
+          "fingerprint": "v1:ac0e548056589639"
+        }
+      ],
+      "log": "362b5d9537"
+    }
+  ],
+  "counts": {
+    "passed": 0,
+    "reused": 1,
+    "total": 1
+  }
+}

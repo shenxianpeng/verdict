@@ -1,0 +1,14 @@
+{
+  "protocol": "verdict/1",
+  "result": "queued",
+  "retryable": true,
+  "next": {
+    "action": "wait",
+    "command": [
+      "verdict",
+      "wait",
+      "c-1"
+    ]
+  },
+  "change": "c-1"
+}

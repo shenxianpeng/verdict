@@ -1,0 +1,31 @@
+{
+  "protocol": "verdict/1",
+  "result": "repair",
+  "retryable": false,
+  "next": {
+    "action": "repair",
+    "ref": "refs/verdict/next",
+    "command": [
+      "verdict",
+      "submit",
+      "--repairs",
+      "i-1"
+    ]
+  },
+  "change": "c-1",
+  "incident": "i-1",
+  "checks": [
+    {
+      "name": "unit",
+      "result": "failed",
+      "problems": [
+        {
+          "test": "tests/t.py::test_x",
+          "message": "assert 1 == 2",
+          "fingerprint": "v1:ac0e548056589639"
+        }
+      ],
+      "log": "362b5d9537"
+    }
+  ]
+}

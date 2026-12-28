@@ -1,0 +1,26 @@
+{
+  "protocol": "verdict/1",
+  "result": "unknown",
+  "retryable": true,
+  "next": {
+    "action": "retry",
+    "command": [
+      "verdict",
+      "run",
+      "slow"
+    ]
+  },
+  "checks": [
+    {
+      "name": "slow",
+      "result": "unknown",
+      "note": "no result after 2 s",
+      "log": "ade4b2780b"
+    }
+  ],
+  "counts": {
+    "passed": 0,
+    "reused": 0,
+    "total": 1
+  }
+}

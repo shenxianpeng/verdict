@@ -1,0 +1,30 @@
+{
+  "protocol": "verdict/1",
+  "result": "refused",
+  "retryable": false,
+  "next": {
+    "action": "fix",
+    "command": [
+      "verdict",
+      "run",
+      "build"
+    ]
+  },
+  "change": "c-3",
+  "checks": [
+    {
+      "name": "build",
+      "result": "failed",
+      "problems": [
+        {
+          "file": "src/a.c",
+          "line": 1,
+          "column": 20,
+          "message": "error: ‘x1’ undeclared (first use in this function)",
+          "fingerprint": "v1:50a094ae9798261b"
+        }
+      ],
+      "log": "0e039d9c94"
+    }
+  ]
+}

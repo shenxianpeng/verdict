@@ -1,0 +1,31 @@
+{
+  "protocol": "verdict/1",
+  "result": "stopped",
+  "retryable": false,
+  "next": {
+    "action": "stop"
+  },
+  "change": "c-3",
+  "checks": [
+    {
+      "name": "build",
+      "result": "failed",
+      "problems": [
+        {
+          "file": "src/a.c",
+          "line": 1,
+          "column": 20,
+          "message": "error: ‘x1’ undeclared (first use in this function)",
+          "fingerprint": "v1:50a094ae9798261b",
+          "seen": 3
+        }
+      ],
+      "log": "0e039d9c94"
+    }
+  ],
+  "note": "the same problem came back 3 times; a person has to look",
+  "stopped": {
+    "rule": "topic",
+    "fingerprint": "v1:50a094ae9798261b"
+  }
+}
