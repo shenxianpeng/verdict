@@ -57,6 +57,8 @@ pub struct Outcome {
     pub findings: Vec<Finding>,
     pub log: Option<String>,
     pub reused: bool,
+    /// How long the check took when it ran.
+    pub millis: u64,
 }
 
 /// What is known of one tree.
@@ -134,9 +136,9 @@ impl<'a> Engine<'a> {
     pub fn outcome(&self, name: &str, check: &Check, manifest: &Manifest) -> Result<Outcome> {
         let (known, reused) = self.know(name, check, manifest, false)?;
         Ok(match known {
-            Known::Kept(kept) => Outcome { passed: kept.passed, unknown: None, findings: kept.findings, log: Some(kept.log), reused },
-            Known::Flaky(kept) => Outcome { passed: true, unknown: None, findings: vec![], log: Some(kept.log), reused },
-            Known::Unknown { reason, log, .. } => Outcome { passed: false, unknown: Some(reason), findings: vec![], log, reused },
+            Known::Kept(kept) => Outcome { passed: kept.passed, unknown: None, findings: kept.findings, log: Some(kept.log), reused, millis: kept.millis },
+            Known::Flaky(kept) => Outcome { passed: true, unknown: None, findings: vec![], log: Some(kept.log), reused, millis: kept.millis },
+            Known::Unknown { reason, log, millis } => Outcome { passed: false, unknown: Some(reason), findings: vec![], log, reused, millis },
         })
     }
 

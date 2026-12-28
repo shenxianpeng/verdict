@@ -8,7 +8,7 @@ use crate::report::Finding;
 use crate::snapshot::Repo;
 use crate::workspace::lock;
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -29,6 +29,8 @@ pub struct Checker<'a> {
     jobs: usize,
     pub runs: AtomicU64,
     pub reused: AtomicU64,
+    /// How long each check takes when it passes.
+    cost: Mutex<BTreeMap<String, u64>>,
 }
 
 /// A check that failed on some commit.
@@ -49,7 +51,7 @@ impl<'a> Server<'a> {
     pub fn new(repo: &'a Repo, queue: Queue, jobs: usize) -> Result<Self> {
         let head = repo.commit_id(TIP).or_else(|_| repo.commit_id("HEAD"))?;
         let base = config_at(repo, &head)?.base;
-        let checker = Checker { repo, jobs, runs: AtomicU64::new(0), reused: AtomicU64::new(0) };
+        let checker = Checker { repo, jobs, runs: AtomicU64::new(0), reused: AtomicU64::new(0), cost: Mutex::default() };
         Ok(Server { repo, queue, base, checker })
     }
 
@@ -213,7 +215,8 @@ impl Checker<'_> {
     }
 
     /// Runs the checks until one fails: `first` before the others, and last those
-    /// that `passed` with a few changes more, since they will do so again.
+    /// that `passed` with a few changes more, since they will do so again. Cheap
+    /// ones come sooner, because the search for who is to blame repeats the check.
     fn failure(&self, commit: &str, first: Option<&str>, passed: &mut BTreeSet<String>) -> Result<Option<Failure>> {
         let fail = |check: &str, outcome: Outcome| Some(Failure { commit: commit.into(), check: check.into(), outcome });
         let config = match config_at(self.repo, commit) {
@@ -252,7 +255,7 @@ impl Checker<'_> {
 
     /// What one check says of a commit. One that the commit does not have passes.
     fn look(&self, check: &str, commit: &str) -> Result<Outcome> {
-        let passed = Outcome { passed: true, unknown: None, findings: vec![], log: None, reused: true };
+        let passed = Outcome { passed: true, unknown: None, findings: vec![], log: None, reused: true, millis: 0 };
         let (manifest, config) = match self.repo.revision(commit).and_then(|manifest| Ok((config_at(self.repo, commit)?, manifest))) {
             Ok((config, manifest)) => (manifest, config),
             Err(error) => {
@@ -264,6 +267,9 @@ impl Checker<'_> {
         // A database connection belongs to one thread.
         let outcome = Engine::new(self.repo)?.outcome(check, definition, &manifest)?;
         if outcome.reused { &self.reused } else { &self.runs }.fetch_add(1, Relaxed);
+        if outcome.passed {
+            self.cost.lock().unwrap().insert(check.into(), outcome.millis);
+        }
         Ok(outcome)
     }
 
@@ -319,22 +325,22 @@ impl Checker<'_> {
         Ok(found)
     }
 
-    /// The changes that wrote the lines named in the errors.
+    /// For each place that the errors name, the change that wrote the closest line.
     fn writers(&self, tip: &str, commit: &str, findings: &[Finding], changes: &[Change]) -> Result<Vec<Change>> {
         // More errors than this follow from the same cause.
-        const LINES: usize = 10;
-        let mut lines = BTreeSet::new();
+        const PLACES: usize = 5;
+        let mut places = BTreeSet::new();
         for change in changes {
             let touched = self.repo.touched(tip, &change.commit)?;
-            lines.extend(findings.iter().take(LINES).flat_map(|f| touched.iter().filter_map(|file| Some((file.clone(), line_in(&f.place, file)?)))));
+            places.extend(findings.iter().take(PLACES).flat_map(|f| touched.iter().filter_map(|file| Some((file.clone(), line_in(&f.place, file)?)))));
         }
-        let mut writers = BTreeSet::new();
-        for (file, line) in lines {
-            writers.extend(self.repo.writers(tip, commit, &file, line)?);
+        let mut closest = BTreeSet::new();
+        for (file, line) in places {
+            closest.extend(self.repo.writers(tip, commit, &file, line)?.into_iter().min_by_key(|(_, far)| *far).map(|(id, _)| id));
         }
         let mut found = vec![];
         for change in changes {
-            for writer in &writers {
+            for writer in &closest {
                 if self.repo.contains(&change.commit, writer)? {
                     found.push(change.clone());
                     break;

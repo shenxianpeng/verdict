@@ -62,6 +62,12 @@ An agent may have 3 changes in the queue, and a newer one for the same branch
 or `--topic` replaces the older one. When main itself is broken, everything
 waits, and `wait` tells exactly one agent to repair it.
 
+Several checks often compile the same library. With `cache = true` a check gets
+`$VERDICT_CACHE`, a directory that all such checks share, for ccache or a
+similar tool. What is read there does not count as an input, so the tool must
+be sure itself that an entry fits; set `CCACHE_NODIRECT=1`, since ccache can
+otherwise miss a new header that hides an old one.
+
 Exit code: 0 queued or accepted, 1 refused, 2 wrong use, 4 you are asked to
 repair main, 5 not now, try again later.
 
@@ -76,8 +82,10 @@ repair main, 5 not now, try again later.
 - Checks are isolated from each other and from mistakes. This is not a
   boundary against hostile code.
 - A change can also change `verdict.toml`, and so drop a check.
+- A refusal names the first check that failed, not all of them.
+- A run is not stopped when its change is replaced meanwhile.
 - When main no longer merges with the accepted changes, `serve` stops.
 - Results stay on one machine, in `.git/verdict`, and are not cleaned up yet.
 
 Plans and measurements: [step 1](docs/plan-step-1.md), [its results](docs/results-step-1.md),
-[step 2](docs/plan-step-2.md)
+[step 2](docs/plan-step-2.md), [its results](docs/results-step-2.md)

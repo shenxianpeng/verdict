@@ -135,17 +135,26 @@ impl Repo {
         Ok(list.split_terminator('\0').map(Into::into).collect())
     }
 
-    /// The commits since `tip` that wrote the lines around this one.
-    pub fn writers(&self, tip: &str, commit: &str, file: &str, line: usize) -> Result<BTreeSet<String>> {
-        // An error is often seen a little after its cause, as with a missing semicolon.
-        let (first, last) = (line.saturating_sub(3).max(1), line + 1);
-        let text = output(self.git().args(["blame", "--porcelain", "-L"]).arg(format!("{first},{last}")).arg(format!("{tip}..{commit}")).args(["--", file]));
-        // The file can be shorter than the error says.
-        let text = text.unwrap_or_default();
-        let ids: BTreeSet<&str> =
-            text.lines().filter_map(|l| l.split(' ').next().filter(|id| id.len() >= 40 && id.chars().all(|c| c.is_ascii_hexdigit()))).collect();
+    /// The commits since `tip` that wrote lines of this file, with how far their
+    /// closest line is from the given one.
+    pub fn writers(&self, tip: &str, commit: &str, file: &str, line: usize) -> Result<BTreeMap<String, usize>> {
+        let text = output(self.git().args(["blame", "--porcelain", &format!("{tip}..{commit}"), "--", file]))?;
+        let mut writers = BTreeMap::new();
+        for words in text.lines().map(|line| line.split(' ').collect::<Vec<_>>()) {
+            // `<commit> <old line> <new line>`, before each line; those from before `tip` are named too.
+            if let [id, _, at, ..] = words[..]
+                && id.len() >= 40
+                && id.chars().all(|c| c.is_ascii_hexdigit())
+                && let Ok(at) = at.parse::<usize>()
+            {
+                let far = writers.entry(id.to_string()).or_insert(usize::MAX);
+                *far = at.abs_diff(line).min(*far);
+            }
+        }
         let new = output(self.git().args(["rev-list", commit]).arg(format!("^{tip}")))?;
-        Ok(new.lines().filter(|id| ids.contains(id)).map(Into::into).collect())
+        let new: BTreeSet<&str> = new.lines().collect();
+        writers.retain(|id, _| new.contains(id.as_str()));
+        Ok(writers)
     }
 
     pub fn contains(&self, tip: &str, commit: &str) -> Result<bool> {
