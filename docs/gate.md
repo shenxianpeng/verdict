@@ -1,0 +1,94 @@
+# The gate
+
+Decides whether a change to this repository may be merged without a person
+reading it. `gate/gate.py` does it, without any AI. **It is a dry run: it
+answers, and merges nothing.** The answers to 40 made-up changes are in
+[the results](results-gate.md).
+
+## What must pass
+
+The change is judged as it would be after a merge with main.
+
+1. `verdict.toml`: format, clippy, unit tests. Then the tests in `tests/`,
+   outside Verdict, because they make sandboxes of their own.
+2. No test got weaker.
+3. The tests notice when a changed place is wrong.
+4. Nothing was changed that needs a person.
+
+This program, `verdict.toml` and the engine come from main, not from the change.
+Flaky, unknown, or broken on main: not merged.
+
+**A test got weaker** when a test of main does not run any more, an item in a
+test file or a `mod tests` is not there as it was, the tests of main fail with
+the change, or a new line such as `#[ignore]` or `#[allow]` switches a check
+off. New tests are free.
+
+**The tests notice** is tried in three ways, one fault at a time, on each
+changed place:
+
+- cargo-mutants plants faults, `<` for `==` and the like;
+- numbers, `true`, `false` and `""` in new lines get another value;
+- the place is taken back to what it was. This does not count if the program
+  that comes out is the same, byte for byte, as after renaming a variable.
+
+If all tests still pass, the change is refused, and told the line and the fault.
+More than 50 faults: split the change. `--exempt` skips a fault that changes
+nothing, but then a person must agree.
+
+## Levels
+
+| Level | Files | |
+|---|---|---|
+| ordinary | `docs/`, `README.md`, `src/main.rs`, `tests/` | the above |
+| strict | the rest of `src/` | nothing is reused, and the new engine must be right about 11 changes with a known answer |
+| person | the gate, `verdict.toml`, workflows, dependencies, this page, any file no rule names | the above, then a person approves that one commit |
+
+Forks: their code is not run, and never merged by the gate.
+
+## The same error again
+
+An agent that gets the same error on the same branch three times in a row, or
+five times in a day on any branch, is stopped until a person releases it. Only
+failures that the change caused count. Fewer places with that error than last
+time is progress, and starts again from one.
+
+## What is kept
+
+One line for each answer, on the branch `verdict-evidence`: the change, what
+main was, the merged commit, the engine and the rules by their content, each
+check with its result and whether it was reused, each planted fault and the test
+that noticed it, why a person is needed, and who approved. The names of the
+agent and the model and its intent are what it says itself; nobody checked them.
+In a pull request they are lines such as `Agent: name`, `Model: name` and
+`Intent: why`.
+
+## After a merge
+
+`gate.py after` runs everything again on main, with nothing reused. If the
+merge broke it, twice in the same way, it is reverted by a new commit that has
+to pass too. If that does not work, or after two reverts in a week, merging is
+off until a person turns it on.
+
+## Wrong merges
+
+Of the merges that are 14 days old, the share that was reverted, or that a later
+repair names as the cause. Those that a person approved are not in it. The
+number of merges and the limit at 95% confidence are always given with it.
+
+## Limits
+
+- Tests that pass for a wrong idea of what was wanted: not seen.
+- The change runs on the machine that judges it. Code that means harm could
+  change its own answer. So only for those who may write to the repository.
+- Whoever may write can also set the mark that the gate passed. A GitHub App of
+  its own would prevent that, and would tell a person's approval from one that
+  an agent gives with the account of that person.
+- A change that comes with a test which does not touch the fault: not seen.
+  This is what the dry run let through.
+- Code made simpler without a test for it is refused, though nothing is wrong.
+- A reused result is marked, but the engine does not say yet which run it is from.
+- The crates of a changed `Cargo.lock` are not fetched, so such a change ends as
+  refused for want of them, and not as waiting for a person.
+- Fingerprints are not yet those of the JSON protocol.
+- Not built yet: merging itself, telling of a push past the gate, and the
+  weekly count of planted errors.

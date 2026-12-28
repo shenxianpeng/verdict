@@ -470,6 +470,8 @@ def main():
         with open(options.records, "a") as file:
             file.write(json.dumps({"kind": "release", "time": int(time.time()), "agent": options.agent, "topic": options.topic, "by": options.by}) + "\n")
         return 0
+    if options.command == "after" and options.ref in ("main", "refs/heads/main"):
+        parser.error("main of WORK is the gate's own mark for the base; name another ref")
     if bool(getattr(options, "approved", None)) != bool(getattr(options, "approved_by", None)):
         parser.error("--approved and --approved-by belong together")
     record = (judge if options.command == "judge" else after)(options)

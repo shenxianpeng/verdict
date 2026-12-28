@@ -95,4 +95,5 @@ repair main, 5 not now, try again later.
 
 Plans and measurements: [step 1](docs/plan-step-1.md), [its results](docs/results-step-1.md),
 [step 2](docs/plan-step-2.md), [its results](docs/results-step-2.md),
-[step 3](docs/plan-step-3.md)
+[step 3](docs/plan-step-3.md).
+Changes to this repository are judged by [the gate](docs/gate.md), as a dry run.
