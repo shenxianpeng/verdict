@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/shenxianpeng/verdict/blob/main/docs/protocol/verdict-1.schema.json",
-  "title": "verdict/1",
-  "description": "What Verdict answers to an agent, from the command line and over MCP. See README.md.",
+  "$id": "https://github.com/shenxianpeng/verdict/blob/main/docs/protocol/temsel-1.schema.json",
+  "title": "temsel/1",
+  "description": "What Temsel answers to an agent, from the command line and over MCP. See README.md.",
   "type": "object",
   "required": [
     "protocol",
@@ -12,7 +12,7 @@
   ],
   "properties": {
     "protocol": {
-      "const": "verdict/1"
+      "const": "temsel/1"
     },
     "result": {
       "description": "What happened. Read `next` for what to do; a later 1.x may add values here.",

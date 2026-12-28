@@ -105,7 +105,7 @@ fn read(path: &str) -> String {
 /// know, which it allows, since a later version may add some.
 #[track_caller]
 fn fits(answer: &Value) {
-    let mut schema: Value = serde_json::from_str(&read("verdict-1.schema.json")).unwrap();
+    let mut schema: Value = serde_json::from_str(&read("temsel-1.schema.json")).unwrap();
     close(&mut schema);
     let schema = jsonschema::draft202012::new(&schema).unwrap();
     let errors: Vec<_> = schema.iter_errors(answer).map(|e| format!("{e} at {}", e.instance_path())).collect();
@@ -129,7 +129,7 @@ fn the_examples_fit_and_the_text_names_all() {
         fits(&example);
         results.push(example["result"].clone());
     }
-    let schema: Value = serde_json::from_str(&read("verdict-1.schema.json")).unwrap();
+    let schema: Value = serde_json::from_str(&read("temsel-1.schema.json")).unwrap();
     let text = read("README.md");
     let known = schema["properties"]["result"]["examples"].as_array().unwrap();
     for result in known {
@@ -278,6 +278,7 @@ fn mcp() {
     c.ask(7, "server/discover", json!({}));
     let answer = c.receive();
     assert_eq!((&answer["id"], &answer["result"]["supportedVersions"][0]), (&json!(7), &json!("2026-07-28")));
+    assert_eq!(answer["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "temsel");
     c.ask(8, "tools/list", json!({}));
     let tools = c.receive()["result"]["tools"].take();
     assert_eq!(tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["run", "submit", "wait", "log"]);

@@ -131,7 +131,7 @@ impl Message {
             _ => std::iter::once("verdict").chain(command.iter().copied()).map(String::from).collect(),
         };
         Message {
-            protocol: "verdict/1",
+            protocol: "temsel/1",
             result,
             retryable: matches!(action, Do::Wait | Do::Retry),
             next: Next { action, command, after_seconds: None, reference: None },

@@ -237,7 +237,7 @@ fn name_the_tool(answer: &mut Value) {
 
 /// In the same order each time.
 fn tools() -> Value {
-    let mut answer: Value = serde_json::from_str(include_str!("../docs/protocol/verdict-1.schema.json")).expect("is checked by a test");
+    let mut answer: Value = serde_json::from_str(include_str!("../docs/protocol/temsel-1.schema.json")).expect("is checked by a test");
     // It is here in full, so there is nothing to look up.
     answer.as_object_mut().expect("is an object").remove("$id");
     let text = |about: &str| json!({ "type": "string", "description": about });
@@ -280,7 +280,7 @@ fn tools() -> Value {
 }
 
 fn this() -> Value {
-    json!({ "name": "verdict", "version": env!("CARGO_PKG_VERSION") })
+    json!({ "name": "temsel", "version": env!("CARGO_PKG_VERSION") })
 }
 
 /// The answer is the same until another version of this program runs.
