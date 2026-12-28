@@ -36,6 +36,11 @@ pub struct Check {
     /// changed, as build tools do. A file it does not read then does not count.
     #[serde(default)]
     pub trust_stat: bool,
+    /// Gives the check `$VERDICT_CACHE`, a directory that all checks with this
+    /// share, for a tool such as ccache that makes sure itself that what it
+    /// finds there still fits. It does not count as something the check read.
+    #[serde(default)]
+    pub cache: bool,
     /// A check that may use the network is run each time.
     #[serde(default)]
     pub network: bool,

@@ -194,6 +194,11 @@ impl<'a> Engine<'a> {
             ("TERM".into(), "dumb".into()),
             ("CI".into(), "true".into()),
         ]);
+        let cache = check.cache.then(|| self.repo.state.join("cache"));
+        if let Some(cache) = &cache {
+            std::fs::create_dir_all(cache)?;
+            env.insert("VERDICT_CACHE".into(), sandbox::CACHE.into());
+        }
         env.extend(check.env.clone());
         let spec = Spec {
             run: check.run.clone(),
@@ -205,6 +210,7 @@ impl<'a> Engine<'a> {
             home,
             show: check.home.clone(),
             hide: self.repo.hide.clone(),
+            cache,
         };
         let clock = Instant::now();
         let end = sandbox::run(&spec, Duration::from_secs(check.timeout))?;

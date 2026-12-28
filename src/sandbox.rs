@@ -35,7 +35,12 @@ pub struct Spec {
     /// What to show of `home`.
     pub show: Vec<String>,
     pub hide: Vec<PathBuf>,
+    /// Shown at `CACHE`.
+    pub cache: Option<PathBuf>,
 }
+
+/// In a place whose files are not recorded.
+pub const CACHE: &str = "/run/cache";
 
 pub enum End {
     Exit { code: i32, paths: Paths },
@@ -206,6 +211,10 @@ fn build_root(spec: &Spec) -> Result<Vec<String>> {
             }
             show(&from, &to)?;
         }
+    }
+    if let Some(cache) = &spec.cache {
+        fs::create_dir(inside(Path::new(CACHE)))?;
+        mount(Some(cache), &inside(Path::new(CACHE)), None, libc::MS_BIND)?;
     }
     mount(Some(&spec.workspace), &root.join("work"), None, libc::MS_BIND)?;
     Ok(shown)

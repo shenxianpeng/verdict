@@ -330,3 +330,15 @@ fn answers_are_short() {
     let explained = String::from_utf8(p.verdict(&["explain", "a"]).stdout).unwrap();
     assert!(explained.contains("reused"), "{explained}");
 }
+
+#[test]
+fn a_shared_cache_is_not_an_input() {
+    let run = "cat n; echo x >> $VERDICT_CACHE/f; test $(wc -l < $VERDICT_CACHE/f) = COUNT";
+    let config = |count| format!("[check.a]\nrun = '{}'\ncache = true\n", run.replace("COUNT", count));
+    let p = Project::new(&config("1"), &[("n", "1")]);
+    p.expect("pass", false);
+    p.expect("pass", true);
+    // Another check, and it finds what the first one left.
+    p.write("verdict.toml", &config("2").replace("check.a", "check.b"));
+    p.expect("pass", false);
+}

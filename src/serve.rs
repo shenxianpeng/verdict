@@ -109,6 +109,7 @@ impl<'a> Server<'a> {
     fn batch(&mut self, tip: &str, mut changes: Vec<Change>) -> Result<()> {
         // The check that failed last says soonest whether the rest is good.
         let mut first = None;
+        let mut passed = BTreeSet::new();
         loop {
             changes = self.still_waiting(changes)?;
             let (commit, merged) = self.checker.join(tip, &changes)?;
@@ -123,7 +124,7 @@ impl<'a> Server<'a> {
             if changes.is_empty() {
                 return Ok(());
             }
-            let Some(failure) = self.checker.failure(&commit, first.as_deref())? else {
+            let Some(failure) = self.checker.failure(&commit, first.as_deref(), &mut passed)? else {
                 return self.accept(tip, &commit, changes);
             };
             let before = self.checker.look(&failure.check, tip)?;
@@ -179,7 +180,7 @@ impl<'a> Server<'a> {
                 return Ok(true);
             }
         };
-        if let Some(failure) = self.checker.failure(&commit, Some(&incident.check))? {
+        if let Some(failure) = self.checker.failure(&commit, Some(&incident.check), &mut BTreeSet::new())? {
             // What else is broken in the tip is the next incident, not a fault of this repair.
             if failure.check == incident.check || self.checker.look(&failure.check, tip)?.passed {
                 self.refuse(&Culprit { change, outcome: failure.outcome, note: None }, &failure.check)?;
@@ -211,8 +212,9 @@ impl Checker<'_> {
         Ok((commit, merged))
     }
 
-    /// Runs the checks, `first` before the others, until one fails.
-    fn failure(&self, commit: &str, first: Option<&str>) -> Result<Option<Failure>> {
+    /// Runs the checks until one fails: `first` before the others, and last those
+    /// that `passed` with a few changes more, since they will do so again.
+    fn failure(&self, commit: &str, first: Option<&str>, passed: &mut BTreeSet<String>) -> Result<Option<Failure>> {
         let fail = |check: &str, outcome: Outcome| Some(Failure { commit: commit.into(), check: check.into(), outcome });
         let config = match config_at(self.repo, commit) {
             Ok(config) => config,
@@ -224,14 +226,19 @@ impl Checker<'_> {
                 return Ok(fail(check, outcome));
             }
         }
-        let todo: Mutex<Vec<&String>> = Mutex::new(config.check.keys().rev().filter(|name| Some(name.as_str()) != first).collect());
+        let (last, soon): (Vec<&String>, Vec<_>) =
+            config.check.keys().rev().filter(|name| Some(name.as_str()) != first).partition(|name| passed.contains(*name));
+        let todo = Mutex::new([last, soon].concat());
+        let good = Mutex::new(passed);
         let failed = Mutex::new(None);
         std::thread::scope(|scope| {
             let work = || -> Result<()> {
                 loop {
                     let Some(check) = todo.lock().unwrap().pop() else { return Ok(()) };
                     let outcome = self.look(check, commit)?;
-                    if !outcome.passed {
+                    if outcome.passed {
+                        good.lock().unwrap().insert(check.clone());
+                    } else {
                         todo.lock().unwrap().clear();
                         failed.lock().unwrap().get_or_insert(Failure { commit: commit.into(), check: check.clone(), outcome });
                     }
@@ -268,26 +275,31 @@ impl Checker<'_> {
         let (mut at, mut seen) = (failure.commit.clone(), failure.outcome.clone());
         while !rest.is_empty() {
             let before = found.len();
-            for sure in [true, false] {
-                for change in self.suspects(tip, &at, &seen.findings, &rest, sure)? {
-                    if !tried.insert(change.id) {
-                        continue;
-                    }
-                    let alone = self.look(&failure.check, &self.join(tip, std::slice::from_ref(&change))?.0)?;
-                    if !alone.passed {
-                        rest.retain(|c| c.id != change.id);
-                        found.push(Culprit { change, outcome: alone, note: None });
-                    }
+            for change in self.writers(tip, &at, &seen.findings, &rest)? {
+                if !tried.insert(change.id) {
+                    continue;
                 }
-                if found.len() > before {
-                    break;
+                let alone = self.look(&failure.check, &self.join(tip, std::slice::from_ref(&change))?.0)?;
+                if !alone.passed {
+                    rest.retain(|c| c.id != change.id);
+                    found.push(Culprit { change, outcome: alone, note: None });
                 }
             }
             if found.len() == before {
+                // Those that touch a file named in the errors come last, and the search begins there.
+                let mut others = vec![];
+                let mut near = vec![];
+                for change in rest {
+                    if names(&seen.findings, &self.repo.touched(tip, &change.commit)?) { &mut near } else { &mut others }.push(change);
+                }
+                let mut middle = if near.is_empty() { others.len() / 2 } else { others.len() };
+                rest = [others, near].concat();
                 // It passes with the first `good` changes and fails with the first `bad`.
                 let (mut good, mut bad) = (0, rest.len());
                 while bad - good > 1 {
-                    let middle = good + (bad - good) / 2;
+                    if middle <= good || middle >= bad {
+                        middle = good + (bad - good) / 2;
+                    }
                     let outcome = self.look(&failure.check, &self.join(tip, &rest[..middle])?.0)?;
                     if outcome.passed {
                         good = middle;
@@ -307,34 +319,29 @@ impl Checker<'_> {
         Ok(found)
     }
 
-    /// The changes that touch a file named in the errors, or for sure: the lines.
-    fn suspects(&self, tip: &str, commit: &str, findings: &[Finding], changes: &[Change], sure: bool) -> Result<Vec<Change>> {
-        let mut writers = BTreeSet::new();
-        let mut suspects = vec![];
+    /// The changes that wrote the lines named in the errors.
+    fn writers(&self, tip: &str, commit: &str, findings: &[Finding], changes: &[Change]) -> Result<Vec<Change>> {
+        // More errors than this follow from the same cause.
+        const LINES: usize = 10;
+        let mut lines = BTreeSet::new();
         for change in changes {
             let touched = self.repo.touched(tip, &change.commit)?;
-            if !sure {
-                if names(findings, &touched) {
-                    suspects.push(change.clone());
-                }
-                continue;
-            }
-            for (file, line) in findings.iter().flat_map(|f| touched.iter().filter_map(|file| Some((file, line_in(&f.place, file)?)))) {
-                writers.extend(self.repo.writers(tip, commit, file, line)?);
-            }
+            lines.extend(findings.iter().take(LINES).flat_map(|f| touched.iter().filter_map(|file| Some((file.clone(), line_in(&f.place, file)?)))));
         }
-        if sure {
-            for change in changes {
-                let mut wrote = false;
-                for writer in &writers {
-                    wrote |= self.repo.contains(&change.commit, writer)?;
-                }
-                if wrote {
-                    suspects.push(change.clone());
+        let mut writers = BTreeSet::new();
+        for (file, line) in lines {
+            writers.extend(self.repo.writers(tip, commit, &file, line)?);
+        }
+        let mut found = vec![];
+        for change in changes {
+            for writer in &writers {
+                if self.repo.contains(&change.commit, writer)? {
+                    found.push(change.clone());
+                    break;
                 }
             }
         }
-        Ok(suspects)
+        Ok(found)
     }
 }
 
