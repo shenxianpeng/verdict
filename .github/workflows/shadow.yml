@@ -1,0 +1,68 @@
+name: Shadow
+
+# docs/plan-step-3.md. Only reads from cpp-linter-rs.
+
+on:
+  schedule:
+    - cron: "23 */2 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/shadow.yml", "shadow/**"]
+
+permissions:
+  contents: write # for the branch shadow-results
+
+concurrency:
+  group: shadow
+
+env:
+  SINCE: "2026-12-28T08:00:00Z"
+  UNTIL: "2027-01-11T08:00:00Z"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  shadow:
+    runs-on: ubuntu-latest # as its CI
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the results so far
+        run: |
+          git fetch -q origin shadow-results && git worktree add -q results origin/shadow-results ||
+            { git worktree add -q --detach results && cd results && git checkout -q --orphan shadow-results && git rm -rfq .; }
+      - name: Look for new pushes
+        id: new
+        run: |
+          python3 shadow/shadow.py pending results/results.jsonl --since "$SINCE" --until "$UNTIL" | tee pending
+          echo "count=$(cut -d' ' -f1 pending)" >> "$GITHUB_OUTPUT"
+      - name: Install the tools
+        if: steps.new.outputs.count != '0'
+        run: |
+          # Verdict makes its sandbox from user namespaces.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -q && sudo apt-get install -qy ninja-build meson clang-tidy clang-format
+          rustup update --no-self-update stable && rustup default stable && rustup component add clippy rustfmt
+          curl -fsSL https://get.nexte.st/latest/linux | tar xz -C ~/.cargo/bin
+          curl -fsSL --retry 3 -o index.json https://cpp-linter.github.io/clang-tools-static-binaries/index.json
+      - uses: actions/cache@v6
+        if: steps.new.outputs.count != '0'
+        with:
+          path: |
+            target/release/verdict
+            work
+          key: shadow-${{ hashFiles('src/**', 'Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: shadow-${{ hashFiles('src/**', 'Cargo.lock') }}-
+      - name: Check them
+        if: steps.new.outputs.count != '0'
+        run: |
+          test -x target/release/verdict || cargo build --release --locked
+          python3 -u shadow/shadow.py run work results/results.jsonl --index index.json --since "$SINCE" --until "$UNTIL"
+      - name: Keep the results
+        if: always() && steps.new.outputs.count != '0'
+        run: |
+          python3 shadow/shadow.py report results/results.jsonl | tee results/report.txt
+          cd results
+          git add results.jsonl report.txt
+          git -c user.name=shadow -c user.email=shadow@users.noreply.github.com commit -qm "Results" || exit 0
+          git push -q origin HEAD:shadow-results

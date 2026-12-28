@@ -235,3 +235,13 @@ fn an_agent_is_told_when_it_has_too_many() {
     assert!(p.submit("one", "a/5", "", &["--topic", "3"]).status.success());
     assert!(p.answer(3).1.contains("replaced"));
 }
+
+#[test]
+fn a_commit_can_be_handed_in_again() {
+    let p = Project::new();
+    for _ in 0..2 {
+        assert!(p.verdict(&["submit", "--agent", "a", "--rev", "main"]).status.success());
+    }
+    p.serve();
+    assert_eq!((p.answer(1).0, p.answer(2).0), (1, 0));
+}

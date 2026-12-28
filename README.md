@@ -88,4 +88,5 @@ repair main, 5 not now, try again later.
 - Results stay on one machine, in `.git/verdict`, and are not cleaned up yet.
 
 Plans and measurements: [step 1](docs/plan-step-1.md), [its results](docs/results-step-1.md),
-[step 2](docs/plan-step-2.md), [its results](docs/results-step-2.md)
+[step 2](docs/plan-step-2.md), [its results](docs/results-step-2.md),
+[step 3](docs/plan-step-3.md)

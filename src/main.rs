@@ -191,7 +191,11 @@ fn act(action: Action) -> Result<u8> {
             };
             let topic = topic.or_else(|| repo.branch()).unwrap_or_default();
             // Before it is in the queue, so that git keeps it.
-            repo.set_ref(&format!("refs/verdict/changes/{commit}"), &commit, None)?;
+            // A commit may come again, as after a conflict that is gone.
+            let name = format!("refs/verdict/changes/{commit}");
+            if repo.commit_id(&name).is_err() {
+                repo.set_ref(&name, &commit, None)?;
+            }
             let soon = |seconds: Option<f64>| seconds.map_or("no estimate yet".into(), |s| format!("about {:.0} s", s.max(1.0)));
             match queue.submit(&agent, &topic, &commit, repairs)? {
                 Submitted::Queued { id, ahead, seconds } => {
