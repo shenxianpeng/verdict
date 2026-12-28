@@ -1,8 +1,12 @@
-# Verdict
+# Temsel
 
-A CI system for coding agents, not for people. Working name, early work.
+A CI system for coding agents, not for people. Early work.
 
-Verdict runs the checks of a repository in isolation, notes every file each
+The name comes from *temse*, an old English word for a sieve. The project was
+called Verdict until now. The repository, the command, `verdict.toml` and the
+other names below still are, and change later.
+
+Temsel runs the checks of a repository in isolation, notes every file each
 check read, and answers in a few lines: the change passed, the change broke
 something, the base revision was broken already, the check is flaky, or it
 cannot tell. A check whose inputs did not change is not run again.
