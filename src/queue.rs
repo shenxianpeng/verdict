@@ -168,9 +168,10 @@ impl Queue {
         Ok(count as usize)
     }
 
-    /// Small when many changes are refused, since each one costs a search.
+    /// Smaller when many changes are refused, since each one costs a search, but
+    /// a search runs one check and a batch runs all.
     pub fn batch_size(&self) -> Result<usize> {
-        const EXPECT_REFUSED: f64 = 2.0;
+        const EXPECT_REFUSED: f64 = 4.0;
         let (all, refused): (i64, i64) = self.0.query_row(
             "SELECT count(*), coalesce(sum(refused), 0) FROM (SELECT refused FROM changes WHERE refused IS NOT NULL ORDER BY finished DESC LIMIT 50)",
             [],
@@ -178,7 +179,7 @@ impl Queue {
         )?;
         // As if 1 of 10 had been refused before the first one came.
         let share = (refused as f64 + 1.0) / (all as f64 + 10.0);
-        Ok((EXPECT_REFUSED / share).round().clamp(4.0, 32.0) as usize)
+        Ok((EXPECT_REFUSED / share).round().clamp(8.0, 32.0) as usize)
     }
 
     pub fn batch_done(&self, size: usize, seconds: f64) -> Result<()> {
@@ -285,8 +286,8 @@ mod tests {
     #[test]
     fn a_batch_follows_the_share_of_refused() {
         let (_dir, mut q) = queue();
-        assert_eq!(q.batch_size().unwrap(), 20);
-        for (end, size) in [(End::Accepted, 32), (End::Refused, 4)] {
+        assert_eq!(q.batch_size().unwrap(), 32);
+        for (end, size) in [(End::Accepted, 32), (End::Refused, 8)] {
             for n in 0..50 {
                 let id = id(q.submit(&format!("{n}"), "t", "x", None).unwrap());
                 q.finish(id, &Reply::new(end)).unwrap();

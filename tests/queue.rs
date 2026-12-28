@@ -126,6 +126,25 @@ fn only_the_guilty_are_refused() {
 }
 
 #[test]
+fn the_writer_of_the_line_is_asked_first() {
+    let p = Project::new();
+    p.write("verdict.toml", "[check.a]\nrun = '! grep -Hn BAD a/0 | sed \"s/BAD/ error: bad/\" | grep .'\n");
+    let lines =
+        |change: Option<(usize, &str)>| (0..100).map(|n| change.filter(|c| c.0 == n).map_or(format!("{n}\n"), |c| format!("{}\n", c.1))).collect::<String>();
+    p.write("a/0", &lines(None));
+    p.commit();
+    for n in 1..=8 {
+        p.submit(&format!("agent-{n}"), "a/0", &lines(Some((n * 10, if n == 5 { "BAD" } else { "fine" }))), &[]);
+    }
+    // All eight, none of them, the fifth alone, and the other seven.
+    let said = p.serve();
+    assert!(said.starts_with("4 checks run"), "{said}");
+    for n in 1..=8 {
+        assert_eq!(p.answer(n).0, i32::from(n == 5));
+    }
+}
+
+#[test]
 fn changes_that_break_only_together() {
     let p = Project::new();
     p.write("verdict.toml", "[check.a]\nrun = 'test $(ls a | wc -l) -le 4'\n");

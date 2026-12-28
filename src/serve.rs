@@ -33,6 +33,7 @@ pub struct Checker<'a> {
 
 /// A check that failed on some commit.
 struct Failure {
+    commit: String,
     check: String,
     outcome: Outcome,
 }
@@ -212,7 +213,7 @@ impl Checker<'_> {
 
     /// Runs the checks, `first` before the others, until one fails.
     fn failure(&self, commit: &str, first: Option<&str>) -> Result<Option<Failure>> {
-        let fail = |check: &str, outcome: Outcome| Some(Failure { check: check.into(), outcome });
+        let fail = |check: &str, outcome: Outcome| Some(Failure { commit: commit.into(), check: check.into(), outcome });
         let config = match config_at(self.repo, commit) {
             Ok(config) => config,
             Err(_) => return Ok(fail(config::FILE, self.look(config::FILE, commit)?)),
@@ -232,7 +233,7 @@ impl Checker<'_> {
                     let outcome = self.look(check, commit)?;
                     if !outcome.passed {
                         todo.lock().unwrap().clear();
-                        failed.lock().unwrap().get_or_insert(Failure { check: check.clone(), outcome });
+                        failed.lock().unwrap().get_or_insert(Failure { commit: commit.into(), check: check.clone(), outcome });
                     }
                 }
             };
@@ -264,18 +265,22 @@ impl Checker<'_> {
         let mut rest = changes.to_vec();
         let mut found = vec![];
         let mut tried = BTreeSet::new();
-        let mut seen = failure.outcome.clone();
+        let (mut at, mut seen) = (failure.commit.clone(), failure.outcome.clone());
         while !rest.is_empty() {
             let before = found.len();
-            for change in rest.clone() {
-                if tried.contains(&change.id) || !names(&seen.findings, &self.repo.touched(tip, &change.commit)?) {
-                    continue;
+            for sure in [true, false] {
+                for change in self.suspects(tip, &at, &seen.findings, &rest, sure)? {
+                    if !tried.insert(change.id) {
+                        continue;
+                    }
+                    let alone = self.look(&failure.check, &self.join(tip, std::slice::from_ref(&change))?.0)?;
+                    if !alone.passed {
+                        rest.retain(|c| c.id != change.id);
+                        found.push(Culprit { change, outcome: alone, note: None });
+                    }
                 }
-                tried.insert(change.id);
-                let alone = self.look(&failure.check, &self.join(tip, std::slice::from_ref(&change))?.0)?;
-                if !alone.passed {
-                    rest.retain(|c| c.id != change.id);
-                    found.push(Culprit { change, outcome: alone, note: None });
+                if found.len() > before {
+                    break;
                 }
             }
             if found.len() == before {
@@ -293,13 +298,51 @@ impl Checker<'_> {
                 let note = (good > 0).then(|| format!("found when merged after {}", ids(&rest[..good])));
                 found.push(Culprit { change: rest.remove(good), outcome: seen, note });
             }
-            seen = self.look(&failure.check, &self.join(tip, &rest)?.0)?;
+            at = self.join(tip, &rest)?.0;
+            seen = self.look(&failure.check, &at)?;
             if seen.passed {
                 break;
             }
         }
         Ok(found)
     }
+
+    /// The changes that touch a file named in the errors, or for sure: the lines.
+    fn suspects(&self, tip: &str, commit: &str, findings: &[Finding], changes: &[Change], sure: bool) -> Result<Vec<Change>> {
+        let mut writers = BTreeSet::new();
+        let mut suspects = vec![];
+        for change in changes {
+            let touched = self.repo.touched(tip, &change.commit)?;
+            if !sure {
+                if names(findings, &touched) {
+                    suspects.push(change.clone());
+                }
+                continue;
+            }
+            for (file, line) in findings.iter().flat_map(|f| touched.iter().filter_map(|file| Some((file, line_in(&f.place, file)?)))) {
+                writers.extend(self.repo.writers(tip, commit, file, line)?);
+            }
+        }
+        if sure {
+            for change in changes {
+                let mut wrote = false;
+                for writer in &writers {
+                    wrote |= self.repo.contains(&change.commit, writer)?;
+                }
+                if wrote {
+                    suspects.push(change.clone());
+                }
+            }
+        }
+        Ok(suspects)
+    }
+}
+
+/// The line, if a place such as `src/a.c:12:5` is in this file.
+fn line_in(place: &str, file: &str) -> Option<usize> {
+    let rest = &place[place.find(file)? + file.len()..];
+    let digits = rest.strip_prefix(':')?;
+    digits.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 pub fn config_at(repo: &Repo, commit: &str) -> Result<Config> {

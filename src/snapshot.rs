@@ -2,7 +2,7 @@
 
 use crate::inputs::{self, Use};
 use anyhow::{Context, Result, anyhow, bail};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -133,6 +133,19 @@ impl Repo {
     pub fn touched(&self, tip: &str, change: &str) -> Result<Vec<String>> {
         let list = output(self.git().args(["diff", "--name-only", "--no-renames", "-z"]).arg(format!("{tip}...{change}")))?;
         Ok(list.split_terminator('\0').map(Into::into).collect())
+    }
+
+    /// The commits since `tip` that wrote the lines around this one.
+    pub fn writers(&self, tip: &str, commit: &str, file: &str, line: usize) -> Result<BTreeSet<String>> {
+        // An error is often seen a little after its cause, as with a missing semicolon.
+        let (first, last) = (line.saturating_sub(3).max(1), line + 1);
+        let text = output(self.git().args(["blame", "--porcelain", "-L"]).arg(format!("{first},{last}")).arg(format!("{tip}..{commit}")).args(["--", file]));
+        // The file can be shorter than the error says.
+        let text = text.unwrap_or_default();
+        let ids: BTreeSet<&str> =
+            text.lines().filter_map(|l| l.split(' ').next().filter(|id| id.len() >= 40 && id.chars().all(|c| c.is_ascii_hexdigit()))).collect();
+        let new = output(self.git().args(["rev-list", commit]).arg(format!("^{tip}")))?;
+        Ok(new.lines().filter(|id| ids.contains(id)).map(Into::into).collect())
     }
 
     pub fn contains(&self, tip: &str, commit: &str) -> Result<bool> {
