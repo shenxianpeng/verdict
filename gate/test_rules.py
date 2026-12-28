@@ -62,6 +62,12 @@ class Hunks(unittest.TestCase):
         self.assertTrue(rules.says_nothing({"old": ["  // a"], "new": ["use a::b;", ""]}))
 
 
+    def test_literals(self):
+        line = 'a.0 == 1_0 && f("x 2", "", true) // 3'
+        found = [new for _, old, new in rules.literals({"at": 4, "new": [line, "r\"5\" u8 2.5"]})]
+        self.assertEqual(found, [line.replace("1_0", "11"), line.replace('""', '"x"'), line.replace("true", "false"), 'r"5" u8 3.5'])
+
+
 class Again(unittest.TestCase):
     def answers(self, *steps, agent="a", topic="t"):
         """Each step is the errors of one answer; None is one that does not count."""

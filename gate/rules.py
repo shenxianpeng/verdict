@@ -129,6 +129,25 @@ def says_nothing(hunk):
     return all(re.match(r"\s*(//.*|(pub )?use .*;|mod \w+;)?$", line) for line in hunk["old"] + hunk["new"])
 
 
+def literals(hunk):
+    """Other values for what new lines write out: line number, old line, new line.
+    Not the text of messages, which few tests look at, but an empty one is often
+    what is used when there is nothing."""
+    token = re.compile(r"""//.*|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:true|false)\b|(?<![\w.])\d[\d_]*(?![\w])""")
+    for number, line in enumerate(hunk["new"], hunk["at"]):
+        for found in token.finditer(line):
+            old = found[0]
+            if old in ("true", "false"):
+                new = "false" if old == "true" else "true"
+            elif old == '""':
+                new = '"x"'
+            elif old[0].isdigit():
+                new = str(int(old.replace("_", "")) + 1)
+            else:
+                continue
+            yield number, line, line[: found.start()] + new + line[found.end() :]
+
+
 # --- the same error again
 
 

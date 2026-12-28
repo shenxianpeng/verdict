@@ -250,8 +250,9 @@ class Judge:
         common = ["cargo", "mutants", "--no-config", "--in-diff", patch]
         listed = sh(*common, "--list", "--json", cwd=after.root).stdout
         mutants = json.loads(listed) if listed.strip() else []
-        undone = [(p, hunk) for p in sources for hunk in self.bare(p, diffs[p], judged, mutants)]
-        self.tested["planted"] = len(mutants) + len(undone)
+        places = [(p, hunk) for p in sources for hunk in self.places(p, diffs[p], judged)]
+        literals = [(p, *found) for p, hunk in places for found in rules.literals(hunk)]
+        self.tested["planted"] = len(mutants) + len(places) + len(literals)
         if self.tested["planted"] > MOST_PLANTED:
             return self.note("tested", "refused", start, [problem("", f"too large to try whether the tests notice each part: {self.tested['planted']} parts, at most {MOST_PLANTED}; split it")])
         if mutants:
@@ -262,8 +263,11 @@ class Judge:
                 if outcome["scenario"] == "Baseline":
                     continue
                 self.tell(outcome["scenario"]["Mutant"], outcome["summary"], out / "mutants.out" / outcome["log_path"], exempt)
-        for path, hunk in undone:
+        for path, hunk in places:
             self.undo(after, path, hunk, exempt)
+        for path, line, old, new in literals:
+            entry = {"file": path, "line": line, "what": f"replace {old.strip()} with {new.strip()}"}
+            self.plant(after, entry, exempt, lambda: self.write_line(after, path, line, old, new))
         missed = [problem(f"{m['file']}:{m['line']}", f"no test notices: {m['what']}", file=m["file"], line=m["line"]) for m in self.tested["missed"]]
         return self.note("tested", "refused" if missed else "passed", start, missed)
 
@@ -284,32 +288,50 @@ class Judge:
         else:
             self.tested["missed"].append(entry)
 
-    def bare(self, path, diff, judged, mutants):
-        """Changed places where nothing could be planted, such as a constant."""
-        lines = [(m["span"]["start"]["line"], m["span"]["end"]["line"]) for m in mutants if m["file"] == path]
+    def places(self, path, diff, judged):
+        """The changed places of a file that say something and are not tests."""
         module = rules.test_module(self.work.show(judged, path) or "")
         for hunk in rules.hunks(diff):
-            first, last = hunk["at"], hunk["at"] + max(hunk["count"], 1) - 1
-            in_tests = module and module[0] <= first - 1 < module[1]
-            if not (rules.says_nothing(hunk) or in_tests or any(a <= last and first <= b for a, b in lines)):
+            if not (rules.says_nothing(hunk) or (module and module[0] <= hunk["at"] - 1 < module[1])):
                 yield hunk
 
     def undo(self, after, path, hunk, exempt):
-        """Takes one place back to what it was. If that builds, a test must fail."""
+        """Takes one place back to what it was. If that builds and is another
+        program than before, a test must fail."""
         patch = after.root / "target/undo.diff"
         patch.write_text(f"--- a/{path}\n+++ b/{path}\n" + "\n".join(hunk["text"]) + "\n")
         entry = {"file": path, "line": hunk["at"], "what": f"this change undone: {(hunk['new'] or hunk['old'])[0].strip()[:120]}"}
+        self.plant(after, entry, exempt, lambda: sh("git", "apply", "-R", "--unidiff-zero", patch, cwd=after.root), same=True)
+
+    def write_line(self, after, path, line, old, new):
+        file = after.root / path
+        lines = file.read_text().split("\n")
+        assert lines[line - 1] == old
+        lines[line - 1] = new
+        file.write_text("\n".join(lines))
+
+    def plant(self, after, entry, exempt, change, same=False):
+        """Changes one thing, and sees whether a test fails."""
         try:
-            sh("git", "apply", "-R", "--unidiff-zero", patch, cwd=after.root)
+            change()
             if sh("cargo", "test", "--offline", "--locked", "--no-run", cwd=after.root, ok=False).returncode:
                 return
             failed = after.tests()
             if failed:
                 self.tested["caught"].append({**entry, "by": [p["place"] for p in failed][:3]})
-            else:
-                self.miss(entry, exempt)
+                return
+            other = self.program(after) if same else None
         finally:
             sh("git", "checkout", "-q", "--", ".", cwd=after.root)
+        if same and other == self.program(after):
+            self.tested.setdefault("same", []).append(entry)
+        else:
+            self.miss(entry, exempt)
+
+    def program(self, tree):
+        """The content of the program that a tree makes."""
+        sh("cargo", "build", "--release", "--locked", "--offline", cwd=tree.root)
+        return hashlib.sha256((tree.root / "target/release/verdict").read_bytes()).hexdigest()
 
 
 def record_of(judge, kind, started, **more):
