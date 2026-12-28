@@ -49,3 +49,7 @@ What a queue that really merges does to main is not part of this step.
 Of all pushes since 2026-10-20, one of the two jobs failed on 13. Verdict refused
 12 of them. The other one passes with the first version of LLVM and fails only
 with another, which is not covered.
+
+On the 41 pushes of the last week, all of them good, both gave the same answer:
+41 times for `cargo-tools`, and 31 times for the tests, which its CI skipped on
+the other 10. No good push was refused.
