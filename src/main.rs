@@ -7,6 +7,7 @@ mod sandbox;
 mod serve;
 mod snapshot;
 mod store;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod trace;
 mod workspace;
 
@@ -110,6 +111,9 @@ fn main() -> ExitCode {
 fn act(action: Action) -> Result<u8> {
     if let Action::Sandbox = action {
         return sandbox::main().map(|()| 0);
+    }
+    if let Action::Run { .. } | Action::Serve { .. } | Action::Audit { .. } = action {
+        sandbox::supported()?;
     }
     let repo = Repo::find(&std::env::current_dir()?)?;
     let engine = Engine::new(&repo)?;

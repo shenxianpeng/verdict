@@ -7,7 +7,9 @@ check read, and answers in a few lines: the change passed, the change broke
 something, the base revision was broken already, the check is flaky, or it
 cannot tell. A check whose inputs did not change is not run again.
 
-So far: the engine and the queue, on one x86_64 Linux machine.
+So far: the engine and the queue, on one x86_64 Linux machine. On other systems,
+such as macOS, it builds, but `run`, `serve` and `audit` only say that they
+cannot check anything there.
 
 ## Use
 
