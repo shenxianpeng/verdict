@@ -48,6 +48,17 @@ pub struct Engine<'a> {
     program: String,
 }
 
+/// What a check says of one tree, whoever is to blame.
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub passed: bool,
+    /// No result, as after a timeout. Then `passed` is false.
+    pub unknown: Option<String>,
+    pub findings: Vec<Finding>,
+    pub log: Option<String>,
+    pub reused: bool,
+}
+
 /// What is known of one tree.
 enum Known {
     Kept(Kept),
@@ -118,6 +129,15 @@ impl<'a> Engine<'a> {
             Known::Unknown { reason, .. } => answer.note = Some(format!("could not check the base revision: {reason}")),
         }
         Ok(answer)
+    }
+
+    pub fn outcome(&self, name: &str, check: &Check, manifest: &Manifest) -> Result<Outcome> {
+        let (known, reused) = self.know(name, check, manifest, false)?;
+        Ok(match known {
+            Known::Kept(kept) => Outcome { passed: kept.passed, unknown: None, findings: kept.findings, log: Some(kept.log), reused },
+            Known::Flaky(kept) => Outcome { passed: true, unknown: None, findings: vec![], log: Some(kept.log), reused },
+            Known::Unknown { reason, log, .. } => Outcome { passed: false, unknown: Some(reason), findings: vec![], log, reused },
+        })
     }
 
     fn know(&self, name: &str, check: &Check, manifest: &Manifest, fresh: bool) -> Result<(Known, bool)> {

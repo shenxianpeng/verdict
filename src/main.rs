@@ -1,8 +1,10 @@
 mod config;
 mod engine;
 mod inputs;
+mod queue;
 mod report;
 mod sandbox;
+mod serve;
 mod snapshot;
 mod store;
 mod trace;
@@ -12,14 +14,20 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use config::{Check, Config};
 use engine::{Answer, Engine, Verdict};
+use queue::{End, Incident, Queue, Reply, Submitted};
+use report::Finding;
+use serve::Server;
 use snapshot::{Manifest, Repo};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 /// Checks a change and answers in a few lines.
 ///
 /// Exit code: 0 passed, 1 the change broke something, 2 wrong use,
 /// 3 unknown, 4 the base revision is broken in the same way.
+/// `submit` and `wait`: 0 accepted or queued, 1 refused, 2 wrong use,
+/// 4 everything waits for you to repair it, 5 not now, try again later.
 #[derive(Parser)]
 #[command(version)]
 struct Arguments {
@@ -41,6 +49,41 @@ enum Action {
         /// Check a commit instead of the working tree
         #[arg(long)]
         rev: Option<String>,
+    },
+    /// Hand in the working tree as a change, to be checked and merged
+    Submit {
+        /// Who asks
+        #[arg(long, env = "VERDICT_AGENT")]
+        agent: String,
+        /// A newer change for the same topic replaces the older one [default: the branch]
+        #[arg(long)]
+        topic: Option<String>,
+        /// Hand in a commit instead of the working tree
+        #[arg(long)]
+        rev: Option<String>,
+        /// The incident that this change repairs, such as i-3
+        #[arg(long)]
+        repairs: Option<String>,
+    },
+    /// Wait for the answer to a change, such as c-12
+    Wait {
+        change: String,
+        /// Seconds
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Say what waits, and whether something is broken
+    Status,
+    /// Check and merge what agents hand in
+    Serve {
+        /// Checks to run at the same time
+        #[arg(long, default_value_t = 2)]
+        jobs: usize,
+        /// Stop when there is nothing to do
+        #[arg(long)]
+        until_idle: bool,
     },
     /// Say whether a check would run, and which files are the reason
     Explain { check: String },
@@ -134,8 +177,131 @@ fn act(action: Action) -> Result<u8> {
             }
             Ok(if wrong == 0 { 0 } else { 3 })
         }
+        Action::Submit { agent, topic, rev, repairs } => {
+            let repairs = repairs.map(|id| number(&id, "i-")).transpose()?;
+            let mut queue = queue_of(&repo)?;
+            if let Some(id) = repairs
+                && queue.incident()?.is_none_or(|open| open.id != id)
+            {
+                bail!("i-{id} is not open");
+            }
+            let commit = match &rev {
+                Some(rev) => repo.commit_id(rev)?,
+                None => repo.commit_working_tree()?,
+            };
+            let topic = topic.or_else(|| repo.branch()).unwrap_or_default();
+            // Before it is in the queue, so that git keeps it.
+            repo.set_ref(&format!("refs/verdict/changes/{commit}"), &commit, None)?;
+            let soon = |seconds: Option<f64>| seconds.map_or("no estimate yet".into(), |s| format!("about {:.0} s", s.max(1.0)));
+            match queue.submit(&agent, &topic, &commit, repairs)? {
+                Submitted::Queued { id, ahead, seconds } => {
+                    println!("c-{id}: queued, {ahead} ahead, {}", soon(seconds));
+                    println!("  answer: verdict wait c-{id}");
+                    Ok(0)
+                }
+                Submitted::TooMany { open, seconds } => {
+                    let open: Vec<_> = open.iter().map(|id| format!("c-{id}")).collect();
+                    println!("not queued: {} of your changes wait already ({}); try again in {}", open.len(), open.join(", "), soon(seconds));
+                    Ok(TRY_LATER)
+                }
+            }
+        }
+        Action::Wait { change, timeout, json } => {
+            let queue = queue_of(&repo)?;
+            let id = number(&change, "c-")?;
+            let end = Instant::now() + Duration::from_secs(timeout);
+            loop {
+                let (agent, reply) = queue.reply(id)?.with_context(|| format!("no change c-{id}"))?;
+                if let Some(reply) = reply {
+                    print_reply(id, &reply, json)?;
+                    return Ok(if reply.end == End::Accepted { 0 } else { 1 });
+                }
+                // One agent is asked, and only until it handed in a repair.
+                if let Some(incident) = queue.incident()?.filter(|open| open.agent == agent)
+                    && queue.repairs(incident.id)?.is_empty()
+                {
+                    print_incident(&incident, json)?;
+                    return Ok(4);
+                }
+                if Instant::now() >= end {
+                    println!("c-{id}: no answer yet; ask again");
+                    return Ok(TRY_LATER);
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        Action::Status => {
+            let queue = queue_of(&repo)?;
+            println!("{} waiting, up to {} in the next batch", queue.waiting()?, queue.batch_size()?);
+            if let Some(incident) = queue.incident()? {
+                println!("i-{}: {} is broken in {}; {} was asked to repair it, everything else waits", incident.id, incident.check, serve::TIP, incident.agent);
+            }
+            Ok(0)
+        }
+        Action::Serve { jobs, until_idle } => {
+            let mut server = Server::new(&repo, queue_of(&repo)?, jobs)?;
+            server.serve(until_idle)?;
+            println!("{} checks run, {} reused, {:.1} s of CPU", server.checker.runs.into_inner(), server.checker.reused.into_inner(), cpu_seconds());
+            Ok(0)
+        }
         Action::Sandbox => unreachable!(),
     }
+}
+
+/// Not now, but nothing is wrong.
+const TRY_LATER: u8 = 5;
+
+fn queue_of(repo: &Repo) -> Result<Queue> {
+    let _lock = workspace::lock(&repo.state.join("locks/open"), true)?;
+    Queue::open(&repo.state.join("queue.db"))
+}
+
+fn number(id: &str, prefix: &str) -> Result<i64> {
+    id.strip_prefix(prefix).unwrap_or(id).parse().ok().with_context(|| format!("{id:?} should look like {prefix}12"))
+}
+
+/// Of this process and all it waited for.
+fn cpu_seconds() -> f64 {
+    let of = |who| {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(who, &mut usage) };
+        let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+        seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    };
+    of(libc::RUSAGE_SELF) + of(libc::RUSAGE_CHILDREN)
+}
+
+fn print_reply(id: i64, reply: &Reply, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(reply)?);
+        return Ok(());
+    }
+    let check = reply.check.as_deref().unwrap_or_default();
+    match reply.end {
+        End::Accepted => println!("c-{id}: accepted, merged into {}", serve::TIP),
+        End::Refused => println!("c-{id}: REFUSED, it breaks {check}"),
+        End::Conflict => println!("c-{id}: CONFLICT"),
+        End::Replaced => println!("c-{id}: replaced by a newer change"),
+    }
+    print_findings(&reply.findings, reply.note.as_deref());
+    if let Some(log) = &reply.log {
+        println!("  repeat: verdict run {check}   log: verdict log {log}");
+    }
+    Ok(())
+}
+
+fn print_incident(incident: &Incident, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(incident)?);
+        return Ok(());
+    }
+    println!("i-{}: {} is broken in {}, and you are the one to repair it; all changes wait", incident.id, incident.check, serve::TIP);
+    print_findings(&incident.findings, None);
+    if let Some(log) = &incident.log {
+        println!("  log: verdict log {log}");
+    }
+    println!("  start from {}, then: verdict submit --repairs i-{}", serve::TIP, incident.id);
+    Ok(())
 }
 
 fn config_of(repo: &Repo, manifest: &Manifest) -> Result<Config> {
@@ -168,8 +334,21 @@ fn exit_code(answers: &[Answer]) -> u8 {
     }
 }
 
-fn print(answer: &Answer) {
+fn print_findings(findings: &[Finding], note: Option<&str>) {
     const SHOWN: usize = 3;
+    if let Some(note) = note {
+        println!("  {note}");
+    }
+    for finding in findings.iter().take(SHOWN) {
+        let separator = if finding.place.is_empty() || finding.message.is_empty() { "" } else { ": " };
+        println!("  {}{separator}{}", finding.place, finding.message.replace('\n', "\n  "));
+    }
+    if findings.len() > SHOWN {
+        println!("  and {} more", findings.len() - SHOWN);
+    }
+}
+
+fn print(answer: &Answer) {
     let said = match answer.verdict {
         Verdict::Pass => "pass",
         Verdict::Flaky => "flaky",
@@ -180,16 +359,7 @@ fn print(answer: &Answer) {
     let time = answer.millis as f64 / 1000.0;
     let how = if answer.reused { format!("reused, saved {time:.1} s") } else { format!("{time:.1} s") };
     println!("{}: {said} ({how})", answer.check);
-    if let Some(note) = &answer.note {
-        println!("  {note}");
-    }
-    for finding in answer.findings.iter().take(SHOWN) {
-        let separator = if finding.place.is_empty() || finding.message.is_empty() { "" } else { ": " };
-        println!("  {}{separator}{}", finding.place, finding.message.replace('\n', "\n  "));
-    }
-    if answer.findings.len() > SHOWN {
-        println!("  and {} more", answer.findings.len() - SHOWN);
-    }
+    print_findings(&answer.findings, answer.note.as_deref());
     if answer.verdict != Verdict::Pass
         && let Some(log) = &answer.log
     {

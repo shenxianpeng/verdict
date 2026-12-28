@@ -288,6 +288,20 @@ fn a_run_starts_from_the_repository() {
 }
 
 #[test]
+fn an_edit_right_after_git_add_is_seen() {
+    let p = Project::new(&check("grep -q good f"), &[("f", "good")]);
+    // Git looks at whole seconds, and here nothing but the content differs.
+    let past = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_millis();
+    std::thread::sleep(std::time::Duration::from_millis(1020 - past() as u64));
+    p.write("f", "GOOD");
+    fs::remove_file(p.root.join(".git/index")).unwrap();
+    p.git(&["add", "-A"]);
+    p.write("f", "good");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    p.expect("pass", false);
+}
+
+#[test]
 fn a_check_with_the_network_always_runs() {
     let p = Project::new("[check.a]\nrun = 'true'\nnetwork = true\n", &[]);
     p.expect("pass", false);

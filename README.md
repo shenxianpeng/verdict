@@ -7,7 +7,7 @@ check read, and answers in a few lines: the change passed, the change broke
 something, the base revision was broken already, the check is flaky, or it
 cannot tell. A check whose inputs did not change is not run again.
 
-This is step 1: the engine, on one x86_64 Linux machine.
+So far: the engine and the queue, on one x86_64 Linux machine.
 
 ## Use
 
@@ -44,6 +44,27 @@ Exit code: 0 passed or flaky, 1 the change's fault, 2 wrong use, 3 unknown,
 `verdict explain CHECK` says which files are the reason for a new run.
 `verdict audit` runs checks that would be reused, and compares.
 
+## Many agents at once
+
+```console
+$ verdict submit --agent claude-7      # the working tree, or --rev COMMIT
+c-42: queued, 17 ahead, about 90 s
+$ verdict wait c-42
+c-42: REFUSED, it breaks test
+  src/lib.rs:4:5: error[E0308]: mismatched types
+```
+
+`verdict serve` works through the queue. It merges a batch of changes, checks
+them as one, and accepts all of them, or finds out which ones to refuse.
+Accepted changes are on `refs/verdict/next`; `main` is only read.
+
+An agent may have 3 changes in the queue, and a newer one for the same branch
+or `--topic` replaces the older one. When main itself is broken, everything
+waits, and `wait` tells exactly one agent to repair it.
+
+Exit code: 0 queued or accepted, 1 refused, 2 wrong use, 4 you are asked to
+repair main, 5 not now, try again later.
+
 ## Limits
 
 - What is not a file is not seen: the clock, random numbers, the number of
@@ -54,6 +75,9 @@ Exit code: 0 passed or flaky, 1 the change's fault, 2 wrong use, 3 unknown,
   measurements so far, most where a compiler asks for many paths.
 - Checks are isolated from each other and from mistakes. This is not a
   boundary against hostile code.
+- A change can also change `verdict.toml`, and so drop a check.
+- When main no longer merges with the accepted changes, `serve` stops.
 - Results stay on one machine, in `.git/verdict`, and are not cleaned up yet.
 
-[Plan and rules for step 1](docs/plan-step-1.md)
+Plans and measurements: [step 1](docs/plan-step-1.md), [its results](docs/results-step-1.md),
+[step 2](docs/plan-step-2.md)

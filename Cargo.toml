@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 anyhow = "1.0.105"
 blake3 = "1.8.9"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 libc = "0.2.192"
 regex = "1.13.2"
 rusqlite = { version = "0.44.0", features = ["bundled"] }

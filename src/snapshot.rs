@@ -62,14 +62,86 @@ impl Repo {
 
     /// The working tree as it is now: tracked files, and new ones that are not ignored.
     pub fn working_tree(&self) -> Result<Manifest> {
+        self.manifest(&self.write_tree()?)
+    }
+
+    fn write_tree(&self) -> Result<String> {
         let index = self.state.join(format!("index.{}", std::process::id()));
         let real = output(self.git().args(["rev-parse", "--path-format=absolute", "--git-path", "index"]))?;
-        // The copy keeps git from hashing every file again.
-        let _ = std::fs::copy(real.trim_end(), &index);
+        // The copy keeps git from hashing every file again. It must look as old as
+        // the original: a file as new as the index is one that git does not trust.
+        let real = real.trim_end();
+        if let Ok(time) = std::fs::metadata(real).and_then(|meta| meta.modified()) {
+            std::fs::copy(real, &index)?;
+            std::fs::File::options().write(true).open(&index)?.set_modified(time)?;
+        }
         let tree = output(self.git().env("GIT_INDEX_FILE", &index).args(["add", "-A"]))
             .and_then(|_| output(self.git().env("GIT_INDEX_FILE", &index).arg("write-tree")));
         let _ = std::fs::remove_file(&index);
-        self.manifest(tree?.trim_end())
+        Ok(tree?.trim_end().to_string())
+    }
+
+    pub fn branch(&self) -> Option<String> {
+        output(self.git().args(["symbolic-ref", "--short", "-q", "HEAD"])).ok().map(|name| name.trim_end().into())
+    }
+
+    pub fn commit_id(&self, revision: &str) -> Result<String> {
+        let id = output(self.git().args(["rev-parse", "--verify", "--quiet", "--end-of-options"]).arg(format!("{revision}^{{commit}}")))
+            .map_err(|_| anyhow!("no commit {revision:?}"))?;
+        Ok(id.trim_end().to_string())
+    }
+
+    /// The working tree as a commit, which is `HEAD` itself when nothing changed.
+    pub fn commit_working_tree(&self) -> Result<String> {
+        let (tree, head) = (self.write_tree()?, self.commit_id("HEAD")?);
+        if self.revision(&head)?.tree == tree {
+            return Ok(head);
+        }
+        self.commit(&tree, &[&head], "Changes that were not committed")
+    }
+
+    fn commit(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
+        let mut git = self.git();
+        for who in ["AUTHOR", "COMMITTER"] {
+            git.env(format!("GIT_{who}_NAME"), "verdict").env(format!("GIT_{who}_EMAIL"), "verdict@localhost");
+        }
+        git.args(["commit-tree", tree, "-m", message]);
+        for parent in parents {
+            git.args(["-p", parent]);
+        }
+        Ok(output(&mut git)?.trim_end().to_string())
+    }
+
+    /// A commit of `onto` with `change` merged, or the files that conflict.
+    pub fn merge(&self, onto: &str, change: &str, message: &str) -> Result<Result<String, Vec<String>>> {
+        let mut git = self.git();
+        git.args(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", onto, change]);
+        let out = git.stdin(Stdio::null()).output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut parts = text.split_terminator('\0');
+        match out.status.code() {
+            Some(0) => {
+                let tree = parts.next().context("git merge-tree")?;
+                self.commit(tree, &[onto, change], message).map(Ok)
+            }
+            Some(1) => Ok(Err(parts.skip(1).map(Into::into).collect())),
+            _ => bail!("git merge-tree: {}", String::from_utf8_lossy(&out.stderr).trim()),
+        }
+    }
+
+    /// The files that a change touches, seen from where it left `tip`.
+    pub fn touched(&self, tip: &str, change: &str) -> Result<Vec<String>> {
+        let list = output(self.git().args(["diff", "--name-only", "--no-renames", "-z"]).arg(format!("{tip}...{change}")))?;
+        Ok(list.split_terminator('\0').map(Into::into).collect())
+    }
+
+    pub fn contains(&self, tip: &str, commit: &str) -> Result<bool> {
+        Ok(self.git().args(["merge-base", "--is-ancestor", commit, tip]).status()?.success())
+    }
+
+    /// Moves a ref, but only from where the caller last saw it.
+    pub fn set_ref(&self, name: &str, to: &str, from: Option<&str>) -> Result<()> {
+        output(self.git().args(["update-ref", name, to, from.unwrap_or("")])).map(|_| ())
     }
 
     pub fn revision(&self, revision: &str) -> Result<Manifest> {
