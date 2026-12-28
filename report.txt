@@ -1,0 +1,6 @@
+3 pushes, 2 rounds
+cargo-tools: 3 agree, 0 differ, 0 cannot be compared
+test (ubuntu-latest): 2 agree, 0 differ, 1 cannot be compared
+3 checks run, 3 reused, 674 s of CPU
+The two jobs of the CI took 925 s on the clock, but do more: the tests run with each version of LLVM
+Changes that did not get a yes or no: Counter({'accepted': 3})
