@@ -138,7 +138,7 @@ class Pull(unittest.TestCase):
     """What is written on the pull request, with answers of GitHub made up."""
 
     def setUp(self):
-        self.sent, self.comments, self.same = [], [], True
+        self.sent, self.comments, self.meanwhile, self.same = [], [], [], True
         self.old, seen.api = seen.api, self.api
 
     def tearDown(self):
@@ -146,7 +146,11 @@ class Pull(unittest.TestCase):
 
     def api(self, path, method="GET", **fields):
         if method != "GET":
-            self.sent.append((method, path, fields["body"]))
+            self.sent.append((method, path, fields.get("body")))
+            if method == "POST":
+                self.comments += self.meanwhile + [self.one(9, "owner", fields["body"])]
+            if method == "DELETE":
+                raise OSError("somebody else was faster")
             return {}
         if "/issues/" in path:
             return self.comments if "page=1" in path[-7:] else []
@@ -160,8 +164,11 @@ class Pull(unittest.TestCase):
 
     pull = {"number": 5, "user": {"login": "owner"}, "head": {"sha": "c" * 40}, "base": {"ref": "main"}}
 
-    def said(self, login, body, association="MEMBER"):
-        self.comments = [{"id": 9, "user": {"login": login}, "author_association": association, "body": body}]
+    def one(self, number, login, body, association="MEMBER"):
+        return {"id": number, "user": {"login": login}, "author_association": association, "body": body}
+
+    def said(self, *what):
+        self.comments = [self.one(9, *what)]
 
     def test_makes_one_comment_and_then_changes_it(self):
         seen.update(CONFIG, "o/r", self.pull, [record()])
@@ -172,6 +179,17 @@ class Pull(unittest.TestCase):
         seen.update(CONFIG, "o/r", self.pull, [record(id="b2", system="macOS")])
         self.assertEqual(self.sent[1][:2], ("PATCH", "repos/o/r/issues/comments/9"))
         self.assertEqual({r["system"] for r in seen.records_in(CONFIG, self.sent[1][2])}, {"Linux", "macOS"})
+
+    def test_two_comments_made_at_once_become_one(self):
+        self.meanwhile = [self.one(8, "github-actions[bot]", seen.comment(CONFIG, [], "c" * 40, "a" * 40, []))]
+        seen.update(CONFIG, "o/r", self.pull, [record()])
+        self.assertEqual([s[:2] for s in self.sent], [("POST", "repos/o/r/issues/5/comments"), ("PATCH", "repos/o/r/issues/comments/8"), ("DELETE", "repos/o/r/issues/comments/9")])
+        self.assertEqual(seen.records_in(CONFIG, self.sent[1][2]), [record()])
+
+    def test_a_comment_that_is_not_found_again_is_not_made_forever(self):
+        self.one = lambda *what: {"id": 9, "user": {"login": "x"}, "author_association": "NONE", "body": ""}
+        seen.update(CONFIG, "o/r", self.pull, [record()])
+        self.assertLessEqual(len(self.sent), 2)
 
     def test_comments_of_others_are_not_believed(self):
         self.said("stranger", seen.comment(CONFIG, [record()], "c" * 40, "a" * 40, []), "NONE")

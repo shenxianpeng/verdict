@@ -325,7 +325,7 @@ def api(path, method="GET", **fields):
                           input=json.dumps(fields) if fields else None, capture_output=True, text=True, encoding="utf-8", timeout=30)
     if done.returncode:
         raise OSError(done.stderr.strip()[:300])
-    return json.loads(done.stdout)
+    return json.loads(done.stdout or "null")
 
 
 def independent(config, repo, pull):
@@ -345,7 +345,7 @@ def independent(config, repo, pull):
     return found
 
 
-def update(config, repo, pull, mine):
+def update(config, repo, pull, mine, again=True):
     """Puts these records on the pull request, next to those that are there."""
     comments, page = [], 1
     while more := api(f"repos/{repo}/issues/{pull['number']}/comments?per_page=100&page={page}"):
@@ -354,7 +354,8 @@ def update(config, repo, pull, mine):
         c
         for c in comments
         if c["body"].startswith(MARK)
-        and (c["user"]["login"] == "github-actions[bot]" or c["user"]["login"] == pull["user"]["login"] and c["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR"))
+        # Who opened a pull request from this repository may write to it.
+        and (c["user"]["login"] in ("github-actions[bot]", pull["user"]["login"]) or c["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR"))
     ]
     records = {r["id"]: r for c in ours for r in records_in(config, c["body"])}
     records.update({r["id"]: r for r in (clean(config, r) for r in mine) if r})
@@ -362,8 +363,15 @@ def update(config, repo, pull, mine):
     body = comment(config, list(records.values()), head, api(f"repos/{repo}/git/commits/{head}")["tree"]["sha"], independent(config, repo, pull))
     if not ours:
         api(f"repos/{repo}/issues/{pull['number']}/comments", "POST", body=body)
-    elif ours[0]["body"].strip() != body.strip():
+        # The agent and the workflow both come right after a pull request is opened.
+        return update(config, repo, pull, mine, again=False) if again else None
+    if ours[0]["body"].strip() != body.strip():
         api(f"repos/{repo}/issues/comments/{ours[0]['id']}", "PATCH", body=body)
+    for double in ours[1:]:
+        try:
+            api(f"repos/{repo}/issues/comments/{double['id']}", "DELETE")
+        except OSError:
+            pass  # the other one has done it
 
 
 def pull_of(repo, branch):
