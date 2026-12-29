@@ -243,6 +243,8 @@ fn pytest(run: &str, output: &str) -> Parsed {
     };
     let mut section = String::new();
     let mut places: Vec<(String, String, u32)> = Vec::new();
+    // What went wrong, by section: the last line that pytest marks with `E`.
+    let mut errors: BTreeMap<String, String> = BTreeMap::new();
     for line in output.lines() {
         let underlined = line.starts_with("___") && line.ends_with("___");
         if underlined {
@@ -320,6 +322,13 @@ fn pytest(run: &str, output: &str) -> Parsed {
                 }
             }
         }
+        if !section.is_empty() {
+            if let Some(said) = line.strip_prefix("E   ") {
+                if !said.starts_with(' ') {
+                    errors.insert(section.clone(), said.trim().to_string());
+                }
+            }
+        }
         // In a failure's section: "tests/test_calc.py:8: AssertionError".
         if !section.is_empty() && !line.starts_with(' ') && !line.starts_with('E') && !line.starts_with('>') {
             if let Some((file, line_number)) = place(line) {
@@ -339,11 +348,29 @@ fn pytest(run: &str, output: &str) -> Parsed {
             .rev()
             .find(|(section, at, _)| (section == &dotted || section == &plain) && at == file);
         let found = found
-            .or_else(|| places.iter().rev().find(|(section, _, _)| section == &dotted || section == &plain));
+            .or_else(|| places.iter().rev().find(|(section, _, _)| section == &dotted || section == &plain))
+            .or_else(|| {
+                places.iter().rev().find(|(section, at, _)| {
+                    section.strip_prefix("ERROR collecting ") == Some(failure.test.as_str()) && at == file
+                })
+            });
         if let Some((_, file, line)) = found {
             (failure.file, failure.line) = (file.clone(), *line);
         } else if failure.test.contains(".py") {
             failure.file = file.to_string();
+        }
+        if failure.message.is_empty() {
+            // A file that cannot even be read as tests, or a test whose setup fails.
+            let said = errors.iter().find(|(section, _)| {
+                section.strip_prefix("ERROR collecting ").is_some_and(|file| file == failure.test)
+                    || section
+                        .strip_prefix("ERROR at setup of ")
+                        .is_some_and(|test| test == dotted || test == plain)
+                    || *section == &dotted
+            });
+            if let Some((_, said)) = said {
+                failure.message = said.clone();
+            }
         }
         failure.repro = format!("{head} -q {}", quote(&failure.test));
     }
@@ -640,6 +667,33 @@ FAILED tests/test_calc.py::test_sub - assert 1 == 2
         );
         assert_eq!(failure.message, "assert 1 == 2");
         assert_eq!(failure.repro, "python3 -m pytest -q tests/test_calc.py::test_sub");
+    }
+
+    #[test]
+    fn pytest_that_cannot_read_a_file_of_tests() {
+        let output = "==================================== ERRORS ====================================
+____________________ ERROR collecting tests/test_double.py _____________________
+ImportError while importing test module '/repo/tests/test_double.py'.
+Traceback:
+tests/test_double.py:1: in <module>
+    from more_itertools.more import double
+E   ImportError: cannot import name 'double' from 'more_itertools.more' (/repo/more_itertools/more.py)
+=========================== short test summary info ============================
+ERROR tests/test_double.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.18s
+";
+        let parsed = auto("python3 -m pytest -q -rA", output);
+        let failure = &parsed.failures[0];
+        assert_eq!(
+            (failure.test.as_str(), failure.file.as_str(), failure.line),
+            ("tests/test_double.py", "tests/test_double.py", 1)
+        );
+        assert!(
+            failure.message.starts_with("ImportError: cannot import name 'double'"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]

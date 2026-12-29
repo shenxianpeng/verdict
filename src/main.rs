@@ -448,6 +448,15 @@ fn first_config(root: &Path, owner: &str) -> String {
     } else {
         ("true  # the command that tests this repository", "", "")
     };
+    // The branch people look at follows the baseline, when a change is let in.
+    let branch = git::Git::at(root).run(["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+    let merge = if branch.is_empty() || branch.contains('"') {
+        String::new()
+    } else {
+        format!(
+            "\n[merge]\n# This branch follows the baseline when a change is let in.\nbranch = \"{branch}\"\n"
+        )
+    };
     format!(
         r#"# What Temsel holds every change to. It is read from the baseline, never
 # from the change that is judged: a change to this file needs an owner.
@@ -476,6 +485,6 @@ allow_lines = 400
 # The author of a change can never rule on it, whatever is listed here.
 owners = ["{owner}"]
 verifiers = ["{owner}"]
-"#
+{merge}"#
     )
 }

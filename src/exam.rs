@@ -11,7 +11,7 @@ use crate::store::Store;
 use anyhow::Result;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct Examiner<'a> {
@@ -101,6 +101,37 @@ impl Examiner<'_> {
         run::run(dir, at, command, Duration::from_secs(timeout), &self.config.env)
     }
 
+    /// A file as a path in the tree, however the output named it: tools remember
+    /// whole paths from earlier runs elsewhere.
+    fn in_tree(&self, file: &str, dir: &Path) -> String {
+        if file.is_empty() || (!file.starts_with('/') && !file.starts_with("..")) {
+            return file.to_string();
+        }
+        let at = self.store.dir.join("at");
+        let mut whole = PathBuf::new();
+        for part in at.join(file).components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    whole.pop();
+                }
+                std::path::Component::CurDir => {}
+                part => whole.push(part),
+            }
+        }
+        let forks = self.store.dir.join("forks");
+        let inside = whole.strip_prefix(&at).or_else(|_| whole.strip_prefix(dir)).ok().or_else(|| {
+            // Another fork's path: the same file, as this tree has it.
+            let rest = whole.strip_prefix(&forks).ok()?;
+            let mut parts = rest.components();
+            parts.next()?;
+            Some(parts.as_path())
+        });
+        match inside {
+            Some(path) if !path.as_os_str().is_empty() => path.to_string_lossy().to_string(),
+            _ => file.to_string(),
+        }
+    }
+
     /// Runs one check of the oracle in `dir`, which holds the files of `tree`.
     pub fn check(&self, check: &Check, dir: &Path, tree: &str, env: &str) -> Result<Found> {
         let property = format!("check:{}", check.name);
@@ -118,6 +149,9 @@ impl Examiner<'_> {
             }
         }
         let mut failures = parsed.failures;
+        for failure in &mut failures {
+            failure.file = self.in_tree(&failure.file, dir);
+        }
         if ran.timed_out {
             failures.push(object::Failure {
                 test: check.name.clone(),
