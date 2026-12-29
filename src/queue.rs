@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const PER_AGENT: usize = 3;
 /// How long an agent has to repair the tip before another one is asked.
 pub const REPAIR_SECONDS: f64 = 1800.0;
+/// Over the network, an agent that did not ask for this long may be gone.
+const GONE_SECONDS: f64 = 300.0;
 
 pub struct Queue(Connection);
 
@@ -32,6 +34,12 @@ pub enum End {
     Conflict,
     /// The same agent sent a newer one.
     Replaced,
+    /// Good, but nothing is merged here.
+    Passed,
+    /// Good, but it changes `files` that decide what is good.
+    NeedsApproval,
+    /// A check gave no result.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +98,10 @@ fn change(row: &Row) -> rusqlite::Result<Change> {
     Ok(Change { id: row.get(0)?, agent: row.get(1)?, commit: row.get(2)? })
 }
 
+fn by_key(db: &Connection, agent: &str, key: &str) -> Result<Option<i64>> {
+    Ok(db.query_row("SELECT id FROM changes WHERE agent = ?1 AND key = ?2", [agent, key], |row| row.get(0)).optional()?)
+}
+
 impl Queue {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
@@ -110,34 +122,84 @@ impl Queue {
         if db.prepare("SELECT claims FROM changes").is_err() {
             db.execute_batch("ALTER TABLE changes ADD COLUMN claims TEXT")?;
         }
+        if db.prepare("SELECT key FROM changes").is_err() {
+            db.execute_batch("ALTER TABLE changes ADD COLUMN key TEXT")?;
+        }
+        db.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS keys ON changes (agent, key) WHERE key IS NOT NULL;
+             CREATE TABLE IF NOT EXISTS seen (agent TEXT PRIMARY KEY, at REAL NOT NULL);
+             CREATE TABLE IF NOT EXISTS tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, most INTEGER NOT NULL, added REAL NOT NULL);",
+        )?;
         Ok(Queue(db))
     }
 
     pub fn submit(&mut self, agent: &str, topic: &str, commit: &str, repairs: Option<i64>, claims: &Claims) -> Result<Submitted> {
+        self.submit_once(None, None, agent, topic, commit, repairs, claims)
+    }
+
+    /// With a `key`, a request that comes again gives the change it made the first
+    /// time. `most` limits all agents whose names begin like this one, up to `/`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_once(
+        &mut self,
+        key: Option<&str>,
+        most: Option<usize>,
+        agent: &str,
+        topic: &str,
+        commit: &str,
+        repairs: Option<i64>,
+        claims: &Claims,
+    ) -> Result<Submitted> {
         let seconds = self.batch_seconds()?;
         let size = self.batch_size()?;
         // At once, so that two submissions of one agent cannot both take the last place.
         let db = self.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let ahead = |id: i64| -> Result<(usize, Option<f64>)> {
+            let ahead: i64 = db.query_row("SELECT count(*) FROM changes WHERE reply IS NULL AND repairs IS NULL AND id < ?1", [id], |row| row.get(0))?;
+            Ok((ahead as usize, seconds.map(|s| s * (ahead as usize / size + 1) as f64)))
+        };
+        if let Some(key) = key
+            && let Some(id) = by_key(&db, agent, key)?
+        {
+            let (ahead, seconds) = ahead(id)?;
+            return Ok(Submitted::Queued { id, ahead, seconds });
+        }
         db.execute(
             "UPDATE changes SET reply = ?1, finished = ?2 WHERE agent = ?3 AND topic = ?4 AND reply IS NULL AND repairs IS ?5",
             params![serde_json::to_string(&Reply::new(End::Replaced))?, now(), agent, topic, repairs],
         )?;
         let open: Vec<i64> = db
-            .prepare("SELECT id FROM changes WHERE agent = ?1 AND reply IS NULL AND repairs IS NULL ORDER BY id")?
-            .query_map([agent], |row| row.get(0))?
+            .prepare("SELECT id FROM changes WHERE agent = ?1 AND reply IS NULL AND (repairs IS NULL) = (?2 IS NULL) ORDER BY id")?
+            .query_map(params![agent, repairs], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        if repairs.is_none() && open.len() >= PER_AGENT {
+        let full = match (most, agent.split_once('/')) {
+            (Some(most), Some((group, _))) => {
+                let all: i64 = db.query_row(
+                    "SELECT count(*) FROM changes WHERE reply IS NULL AND (repairs IS NULL) = (?2 IS NULL) AND substr(agent, 1, length(?1)) = ?1",
+                    params![format!("{group}/"), repairs],
+                    |row| row.get(0),
+                )?;
+                // Repairs have places of their own, so that one is never kept out by other changes.
+                all as usize >= if repairs.is_some() { PER_AGENT } else { most }
+            }
+            _ => false,
+        };
+        if full || repairs.is_none() && open.len() >= PER_AGENT {
             return Ok(Submitted::TooMany { open, seconds });
         }
         db.execute(
-            "INSERT INTO changes (agent, topic, commit_id, repairs, submitted, claims) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![agent, topic, commit, repairs, now(), serde_json::to_string(claims)?],
+            "INSERT INTO changes (agent, topic, commit_id, repairs, submitted, claims, key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![agent, topic, commit, repairs, now(), serde_json::to_string(claims)?, key],
         )?;
         let id = db.last_insert_rowid();
-        let ahead: i64 = db.query_row("SELECT count(*) FROM changes WHERE reply IS NULL AND repairs IS NULL AND id < ?1", [id], |row| row.get(0))?;
+        let (ahead, seconds) = ahead(id)?;
         db.commit()?;
-        let rounds = ahead as usize / size + 1;
-        Ok(Submitted::Queued { id, ahead: ahead as usize, seconds: seconds.map(|s| s * rounds as f64) })
+        Ok(Submitted::Queued { id, ahead, seconds })
+    }
+
+    /// The change that this request made before.
+    pub fn known(&self, agent: &str, key: &str) -> Result<Option<i64>> {
+        by_key(&self.0, agent, key)
     }
 
     /// The oldest changes that wait.
@@ -147,6 +209,13 @@ impl Queue {
 
     pub fn repairs(&self, incident: i64) -> Result<Vec<Change>> {
         self.list("SELECT id, agent, commit_id FROM changes WHERE reply IS NULL AND repairs = ?1 ORDER BY id", incident)
+    }
+
+    /// Whether a repair waits, or passed and is not in main yet.
+    pub fn in_hand(&self, incident: i64) -> Result<bool> {
+        let sql =
+            "SELECT EXISTS (SELECT 1 FROM changes WHERE repairs = ?1 AND (reply IS NULL OR json_extract(reply, '$.end') IN ('passed', 'needs_approval')))";
+        Ok(self.0.prepare_cached(sql)?.query_row([incident], |row| row.get(0))?)
     }
 
     fn list(&self, sql: &str, number: i64) -> Result<Vec<Change>> {
@@ -168,9 +237,9 @@ impl Queue {
     /// Does nothing if the change was replaced meanwhile.
     pub fn finish(&self, id: i64, reply: &Reply) -> Result<()> {
         let refused = match reply.end {
-            End::Accepted => Some(false),
+            End::Accepted | End::Passed | End::NeedsApproval => Some(false),
             End::Refused => Some(true),
-            End::Conflict | End::Replaced => None,
+            End::Conflict | End::Replaced | End::Unknown => None,
         };
         self.0.execute(
             "UPDATE changes SET reply = ?1, finished = ?2, refused = ?3 WHERE id = ?4 AND reply IS NULL",
@@ -253,6 +322,62 @@ impl Queue {
         Ok(())
     }
 
+    /// This agent asked for an answer just now.
+    pub fn saw(&self, agent: &str) -> Result<()> {
+        self.0.prepare_cached("INSERT INTO seen VALUES (?1, ?2) ON CONFLICT DO UPDATE SET at = excluded.at")?.execute(params![agent, now()])?;
+        Ok(())
+    }
+
+    /// Asks an agent that is there: the one asked before, or else the one that
+    /// waits longest. Nobody, if a repair is in hand.
+    pub fn ask_one_present(&self, incident: &Incident) -> Result<()> {
+        if self.in_hand(incident.id)? {
+            return Ok(());
+        }
+        let since = now() - GONE_SECONDS;
+        let there = |agent: &str| -> Result<bool> {
+            Ok(self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM seen WHERE agent = ?1 AND at > ?2)")?.query_row(params![agent, since], |row| row.get(0))?)
+        };
+        let late = now() - incident.asked >= REPAIR_SECONDS;
+        if !late && there(&incident.agent)? {
+            return Ok(());
+        }
+        for change in self.next(PER_AGENT * 100)? {
+            if change.agent != incident.agent && there(&change.agent)? {
+                self.0.execute("UPDATE incidents SET agent = ?1, asked = ?2 WHERE id = ?3", params![change.agent, now(), incident.id])?;
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything that is written is on the disk before the call returns.
+    pub fn durable(self) -> Result<Self> {
+        self.0.pragma_update(None, "synchronous", "FULL")?;
+        Ok(self)
+    }
+
+    /// False if there is one of this name.
+    pub fn add_token(&self, name: &str, hash: &str, most: usize) -> Result<bool> {
+        Ok(self.0.execute("INSERT OR IGNORE INTO tokens VALUES (?1, ?2, ?3, ?4)", params![name, hash, most as i64, now()])? == 1)
+    }
+
+    /// False if there was none.
+    pub fn remove_token(&self, name: &str) -> Result<bool> {
+        Ok(self.0.execute("DELETE FROM tokens WHERE name = ?1", [name])? == 1)
+    }
+
+    /// The names, and how many changes may wait for each.
+    pub fn tokens(&self) -> Result<Vec<(String, usize)>> {
+        let mut all = self.0.prepare("SELECT name, most FROM tokens ORDER BY name")?;
+        Ok(all.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)))?.collect::<Result<_, _>>()?)
+    }
+
+    pub fn token(&self, hash: &str) -> Result<Option<(String, usize)>> {
+        let mut one = self.0.prepare_cached("SELECT name, most FROM tokens WHERE hash = ?1")?;
+        Ok(one.query_row([hash], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize))).optional()?)
+    }
+
     /// Asks the next agent in line if the first one took too long.
     pub fn ask_another(&self, incident: &Incident) -> Result<()> {
         if now() - incident.asked < REPAIR_SECONDS {
@@ -297,6 +422,56 @@ mod tests {
         // A repair always has a place.
         id(q.submit("a", "4", "x", Some(1), &Claims::default()).unwrap());
         assert_eq!(q.next(9).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_request_that_comes_again_makes_no_second_change() {
+        let (_dir, mut q) = queue();
+        let mut ask = |key: &str, agent: &str, topic: &str| q.submit_once(Some(key), Some(2), agent, topic, "x", None, &Claims::default()).unwrap();
+        let first = id(ask("k", "lab/a", "1"));
+        assert_eq!(id(ask("k", "lab/a", "1")), first);
+        // The same key of someone else is another one.
+        assert_ne!(id(ask("k", "lab/b", "1")), first);
+        assert!(matches!(ask("l", "lab/c", "1"), Submitted::TooMany { open, .. } if open.is_empty()));
+        // A name that only begins like the token counts for itself.
+        assert_ne!(id(ask("k", "lab2/a", "1")), first);
+        q.finish(first, &Reply::new(End::Passed)).unwrap();
+        let again = q.submit_once(Some("k"), Some(2), "lab/a", "1", "x", None, &Claims::default()).unwrap();
+        assert_eq!((id(again), q.waiting().unwrap()), (first, 2));
+    }
+
+    #[test]
+    fn a_token_has_few_places_for_repairs() {
+        let (_dir, mut q) = queue();
+        let mut ask = |topic: &str, repairs| q.submit_once(None, Some(1), "lab/a", topic, "x", repairs, &Claims::default()).unwrap();
+        id(ask("1", None));
+        // Other changes that wait do not keep a repair out.
+        let repairs: Vec<_> = ["1", "2", "3"].iter().map(|topic| id(ask(topic, Some(1)))).collect();
+        assert!(matches!(ask("4", Some(1)), Submitted::TooMany { open, .. } if open == repairs));
+        // A newer one takes the place of the older one.
+        id(ask("3", Some(1)));
+    }
+
+    #[test]
+    fn only_an_agent_that_is_there_is_asked() {
+        let (_dir, mut q) = queue();
+        for agent in ["t/a", "t/b", "t/c"] {
+            q.submit(agent, "1", "x", None, &Claims::default()).unwrap();
+        }
+        q.open_incident("check", &[], None, "tip").unwrap();
+        let asked = |there: &str| {
+            q.saw(there).unwrap();
+            q.ask_one_present(&q.incident().unwrap().unwrap()).unwrap();
+            q.incident().unwrap().unwrap()
+        };
+        assert_eq!(asked("t/b").agent, "t/b");
+        // It was asked first, and it is still there.
+        let incident = asked("t/a");
+        assert_eq!(incident.agent, "t/b");
+        let repair = id(q.submit("t/b", "2", "x", Some(incident.id), &Claims::default()).unwrap());
+        assert!(q.in_hand(incident.id).unwrap());
+        q.finish(repair, &Reply::new(End::Refused)).unwrap();
+        assert!(!q.in_hand(incident.id).unwrap());
     }
 
     #[test]

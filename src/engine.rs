@@ -208,7 +208,7 @@ impl<'a> Engine<'a> {
             network: check.network,
             workspace: workspace.dir.clone(),
             root: self.repo.state.join("root"),
-            log: self.log_file(&log),
+            log: log_file(self.repo, &log),
             home,
             show: check.home.clone(),
             hide: self.repo.hide.clone(),
@@ -249,10 +249,6 @@ impl<'a> Engine<'a> {
         Ok(Ran::Done(kept, inputs))
     }
 
-    pub fn log_file(&self, id: &str) -> PathBuf {
-        self.repo.state.join("logs").join(id)
-    }
-
     /// Runs a check whose result would be reused, and says if the result still
     /// holds. None when there is nothing to reuse.
     pub fn audit(&self, name: &str, check: &Check, manifest: &Manifest) -> Result<Option<bool>> {
@@ -267,6 +263,10 @@ impl<'a> Engine<'a> {
         }
         Ok(Some(holds))
     }
+}
+
+pub fn log_file(repo: &Repo, id: &str) -> PathBuf {
+    repo.state.join("logs").join(id)
 }
 
 /// What a run depended on: the paths, and the state of each.

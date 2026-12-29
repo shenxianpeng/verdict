@@ -1,9 +1,11 @@
 mod config;
 mod engine;
+mod hub;
 mod inputs;
 mod mcp;
 mod protocol;
 mod queue;
+mod remote;
 mod report;
 mod sandbox;
 mod serve;
@@ -17,8 +19,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use config::{Check, Config};
 use engine::{Answer, Engine, Verdict};
+use hub::Order;
 use protocol::Message;
 use queue::{Claims, End, Incident, Queue, Reply, Submitted};
+use remote::Remote;
 use report::Finding;
 use serve::Server;
 use snapshot::{Manifest, Repo};
@@ -31,7 +35,10 @@ use std::time::{Duration, Instant};
 /// Exit code: 0 passed, 1 the change broke something, 2 wrong use,
 /// 3 unknown, 4 the base revision is broken in the same way.
 /// `submit` and `wait`: 0 accepted or queued, 1 refused, 2 wrong use,
-/// 4 everything waits for you to repair it, 5 not now, try again later.
+/// 3 unknown, 4 everything waits for you to repair it, 5 not now, try again later.
+///
+/// With TEMSEL_URL and TEMSEL_TOKEN set, `submit`, `wait`, `status` and `log`
+/// ask the service there.
 #[derive(Parser)]
 #[command(version)]
 struct Arguments {
@@ -98,6 +105,18 @@ enum Action {
         #[arg(long)]
         until_idle: bool,
     },
+    /// Take changes over HTTP and judge them, as docs/hub.md says. Merges nothing
+    Hub {
+        /// Only an address of this computer
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        listen: String,
+        /// Checks to run at the same time
+        #[arg(long, default_value_t = 2)]
+        jobs: usize,
+    },
+    /// Say who may hand in changes to the service of this clone
+    #[command(subcommand)]
+    Token(TokenAction),
     /// Say whether a check would run, and which files are the reason
     Explain { check: String },
     /// Print the full log of a run
@@ -108,6 +127,21 @@ enum Action {
     Mcp,
     #[command(name = "__sandbox", hide = true)]
     Sandbox,
+}
+
+#[derive(Subcommand)]
+enum TokenAction {
+    /// Make a token and print it. It is not shown again
+    Add {
+        name: String,
+        /// How many changes may wait for it, of all its agents
+        #[arg(long, default_value_t = 30)]
+        most: usize,
+    },
+    Remove {
+        name: String,
+    },
+    List,
 }
 
 const WRONG_USE: u8 = 2;
@@ -148,11 +182,16 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
     if let Action::Mcp = action {
         return mcp::serve().map(|()| 0);
     }
-    if let Action::Run { .. } | Action::Serve { .. } | Action::Audit { .. } = action {
+    if let Action::Run { .. } | Action::Serve { .. } | Action::Hub { .. } | Action::Audit { .. } = action {
         sandbox::supported()?;
     }
     let repo = Repo::find(&std::env::current_dir()?)?;
     let engine = Engine::new(&repo)?;
+    if let Some(remote) = Remote::find()?
+        && let Action::Submit { .. } | Action::Wait { .. } | Action::Status | Action::Log { .. } = action
+    {
+        return ask(&remote, &repo, action, protocol);
+    }
     match action {
         Action::Run { checks, json, fresh, rev } => {
             let manifest = match &rev {
@@ -196,11 +235,7 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
             Ok(0)
         }
         Action::Log { id } => {
-            if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
-                bail!("{id:?} is not the id of a log");
-            }
-            let mut log = std::fs::File::open(engine.log_file(&id)).with_context(|| format!("no log {id}"))?;
-            std::io::copy(&mut log, &mut std::io::stdout())?;
+            std::io::copy(&mut log_of(&repo, &id)?, &mut std::io::stdout())?;
             Ok(0)
         }
         Action::Audit { checks } => {
@@ -220,9 +255,7 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
             Ok(if wrong == 0 { 0 } else { 3 })
         }
         Action::Submit { agent, topic, rev, repairs, model, intent } => {
-            if intent.as_ref().is_some_and(|text| text.chars().count() > LONGEST_INTENT) {
-                bail!("--intent is longer than {LONGEST_INTENT} characters");
-            }
+            short(intent.as_deref())?;
             let repairs = repairs.map(|id| number(&id, "i-")).transpose()?;
             let mut queue = queue_of(&repo)?;
             if let Some(id) = repairs
@@ -230,17 +263,8 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
             {
                 bail!("i-{id} is not open");
             }
-            let commit = match &rev {
-                Some(rev) => repo.commit_id(rev)?,
-                None => repo.commit_working_tree()?,
-            };
+            let commit = handed_in(&repo, rev.as_deref())?;
             let topic = topic.or_else(|| repo.branch()).unwrap_or_default();
-            // Before it is in the queue, so that git keeps it.
-            // A commit may come again, as after a conflict that is gone.
-            let name = format!("refs/temsel/changes/{commit}");
-            if repo.commit_id(&name).is_err() {
-                repo.set_ref(&name, &commit, None)?;
-            }
             let soon = |seconds: Option<f64>| seconds.map_or("no estimate yet".into(), |s| format!("about {:.0} s", s.max(1.0)));
             let submitted = queue.submit(&agent, &topic, &commit, repairs, &Claims { model, intent })?;
             if protocol {
@@ -268,7 +292,7 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
                 let (agent, reply) = queue.reply(id)?.with_context(|| format!("no change c-{id}"))?;
                 if let Some(reply) = reply {
                     if protocol {
-                        say(&Message::reply(id, &reply));
+                        say(&Message::reply(id, &reply, serve::TIP));
                     } else {
                         print_reply(id, reply.clone(), json)?;
                     }
@@ -277,10 +301,10 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
                 let incident = queue.incident()?;
                 // One agent is asked, and only until it handed in a repair.
                 if let Some(incident) = incident.as_ref().filter(|open| open.agent == agent)
-                    && queue.repairs(incident.id)?.is_empty()
+                    && !queue.in_hand(incident.id)?
                 {
                     if protocol {
-                        say(&Message::repair(id, incident));
+                        say(&Message::repair(id, incident, serve::TIP));
                     } else {
                         print_incident(incident, json)?;
                     }
@@ -311,8 +335,100 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
             println!("{} checks run, {} reused, {:.1} s of CPU", server.checker.runs.into_inner(), server.checker.reused.into_inner(), cpu_seconds());
             Ok(0)
         }
+        Action::Hub { listen, jobs } => {
+            drop(engine);
+            hub::serve(repo, &listen, jobs).map(|()| 0)
+        }
+        Action::Token(what) => {
+            let queue = queue_of(&repo)?;
+            match what {
+                TokenAction::Add { name, most } => println!("{}", hub::add_token(&queue, &name, most)?),
+                TokenAction::Remove { name } => {
+                    if !queue.remove_token(&name)? {
+                        bail!("no token {name}");
+                    }
+                }
+                TokenAction::List => queue.tokens()?.iter().for_each(|(name, most)| println!("{name}: up to {most} changes")),
+            }
+            Ok(0)
+        }
         Action::Sandbox | Action::Mcp => unreachable!(),
     }
+}
+
+/// The same as in `act`, from a service.
+fn ask(remote: &Remote, repo: &Repo, action: Action, protocol: bool) -> Result<u8> {
+    use std::io::Write;
+    let answer = match action {
+        Action::Submit { agent, topic, rev, repairs, model, intent } => {
+            short(intent.as_deref())?;
+            let commit = handed_in(repo, rev.as_deref())?;
+            let topic = topic.or_else(|| repo.branch()).unwrap_or_default();
+            remote.submit(repo, &Order { key: hub::random()?, agent, topic, commit, repairs, model, intent })?
+        }
+        Action::Wait { json: true, .. } => bail!("--json is not there with TEMSEL_URL; use --protocol 1"),
+        Action::Wait { change, timeout, .. } => remote.wait(number(&change, "c-")?, timeout)?,
+        // A log of `run` is here, and one of the service is not.
+        Action::Log { id } => {
+            match log_of(repo, &id) {
+                Ok(mut log) => std::io::copy(&mut log, &mut std::io::stdout()).map(|_| ())?,
+                Err(_) => std::io::stdout().write_all(&remote.log(&id)?)?,
+            }
+            return Ok(0);
+        }
+        _ => {
+            std::io::stdout().write_all(&remote.status()?)?;
+            return Ok(0);
+        }
+    };
+    if protocol {
+        println!("{answer}")
+    } else {
+        remote::print(&answer)
+    }
+    Ok(remote::exit_code(&answer))
+}
+
+/// What to tell an agent about its change, if there is something. `onto` is what
+/// changes are merged with.
+fn now(queue: &Queue, id: i64, onto: &str) -> Result<Option<Message>> {
+    let (agent, reply) = queue.reply(id)?.with_context(|| format!("no change c-{id}"))?;
+    if let Some(reply) = reply {
+        return Ok(Some(Message::reply(id, &reply, onto)));
+    }
+    let incident = queue.incident()?.filter(|open| open.agent == agent);
+    match incident {
+        Some(incident) if !queue.in_hand(incident.id)? => Ok(Some(Message::repair(id, &incident, onto))),
+        _ => Ok(None),
+    }
+}
+
+fn short(intent: Option<&str>) -> Result<()> {
+    if intent.is_some_and(|text| text.chars().count() > LONGEST_INTENT) {
+        bail!("--intent is longer than {LONGEST_INTENT} characters");
+    }
+    Ok(())
+}
+
+/// The commit that is handed in, with a ref so that git keeps it.
+fn handed_in(repo: &Repo, rev: Option<&str>) -> Result<String> {
+    let commit = match rev {
+        Some(rev) => repo.commit_id(rev)?,
+        None => repo.commit_working_tree()?,
+    };
+    // A commit may come again, as after a conflict that is gone.
+    let name = format!("refs/temsel/changes/{commit}");
+    if repo.commit_id(&name).is_err() {
+        repo.set_ref(&name, &commit, None)?;
+    }
+    Ok(commit)
+}
+
+fn log_of(repo: &Repo, id: &str) -> Result<std::fs::File> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("{id:?} is not the id of a log");
+    }
+    std::fs::File::open(engine::log_file(repo, id)).with_context(|| format!("no log {id}"))
 }
 
 /// Not now, but nothing is wrong.
@@ -351,6 +467,9 @@ fn print_reply(id: i64, mut reply: Reply, json: bool) -> Result<()> {
         End::Refused => println!("c-{id}: REFUSED, it breaks {check}"),
         End::Conflict => println!("c-{id}: CONFLICT"),
         End::Replaced => println!("c-{id}: replaced by a newer change"),
+        End::Passed => println!("c-{id}: passed"),
+        End::NeedsApproval => println!("c-{id}: the checks passed, but a person has to agree"),
+        End::Unknown => println!("c-{id}: UNKNOWN {check}"),
     }
     print_findings(&reply.findings, reply.note.as_deref());
     if let Some(log) = &reply.log {

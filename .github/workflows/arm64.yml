@@ -29,3 +29,5 @@ jobs:
           rustup update --no-self-update stable && rustup default stable && rustup component add clippy
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast
+        env:
+          TEMSEL_LONG_TESTS: 1

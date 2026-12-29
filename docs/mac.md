@@ -43,5 +43,7 @@ time it should reuse all results.
   shared directory may not support.
 - Programs for x86_64 may start there through Rosetta. This was not tried: do
   not rely on reused results for them.
+- Agents on the Mac hand in changes to [the service](hub.md) in the virtual
+  machine. Lima makes its port, 8787, appear on the Mac too.
 - What a check needs, such as a compiler, must be for arm64 Linux. So the checks
   say how a change does on arm64, not on x86_64.

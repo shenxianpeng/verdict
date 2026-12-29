@@ -6,7 +6,6 @@ use crate::engine::{self, Verdict};
 use crate::inputs;
 use crate::queue::{End, Incident, Reply, Submitted};
 use crate::report::Finding;
-use crate::serve::TIP;
 use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;
@@ -27,6 +26,7 @@ pub enum Outcome {
     Refused,
     Conflict,
     Replaced,
+    NeedsApproval,
     Repair,
     Error,
 }
@@ -52,7 +52,7 @@ pub struct Next {
     #[serde(skip_serializing_if = "Option::is_none")]
     after_seconds: Option<u64>,
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
-    reference: Option<&'static str>,
+    reference: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,6 +74,8 @@ pub struct Message {
     queue: Option<Line>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     files: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reasons: Vec<Reason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
 }
@@ -91,6 +93,14 @@ struct Line {
     ahead: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     open: Vec<String>,
+}
+
+/// Why a person has to agree.
+#[derive(Debug, Serialize)]
+struct Reason {
+    code: &'static str,
+    message: &'static str,
+    file: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -141,6 +151,7 @@ impl Message {
             counts: None,
             queue: None,
             files: vec![],
+            reasons: vec![],
             note: None,
         }
     }
@@ -203,33 +214,55 @@ impl Message {
         message
     }
 
-    pub fn reply(id: i64, reply: &Reply) -> Self {
+    /// `onto` is what to merge when it conflicts.
+    pub fn reply(id: i64, reply: &Reply, onto: &str) -> Self {
         let check = reply.check.as_deref().unwrap_or_default();
         let mut message = match reply.end {
             End::Accepted => Message::new(Outcome::Accepted, Do::Done, &[]),
             End::Replaced => Message::new(Outcome::Replaced, Do::Done, &[]),
             End::Refused => Message::new(Outcome::Refused, Do::Fix, &run(check)),
             End::Conflict => Message::new(Outcome::Conflict, Do::Merge, &["submit"]),
+            End::Passed => Message::new(Outcome::Passed, Do::Done, &[]),
+            End::NeedsApproval => Message::new(Outcome::NeedsApproval, Do::Leave, &[]),
+            End::Unknown => Message::new(Outcome::Unknown, Do::Retry, &["submit"]),
         };
         message.change = Some(change(id));
         match reply.end {
             End::Refused => message.checks.push(Check::new(check, "failed", &reply.findings, reply.note.as_deref(), reply.log.as_deref())),
             End::Conflict => {
-                message.next.reference = Some(TIP);
+                message.next.reference = Some(onto.into());
                 message.files = reply.files.clone();
             }
-            End::Accepted | End::Replaced => {}
+            End::NeedsApproval => {
+                let reason = |file: &String| Reason { code: "gate_changed", message: "changes what is checked", file: file.clone() };
+                message.reasons = reply.files.iter().map(reason).collect();
+            }
+            End::Unknown => {
+                if reply.check.is_some() {
+                    message.checks.push(Check::new(check, "unknown", &[], reply.findings.first().map(|f| f.message.as_str()), reply.log.as_deref()));
+                }
+                message.note = reply.note.clone();
+            }
+            End::Accepted | End::Replaced | End::Passed => {}
         }
         message
     }
 
-    pub fn repair(id: i64, incident: &Incident) -> Self {
+    pub fn repair(id: i64, incident: &Incident, onto: &str) -> Self {
         let name = format!("i-{}", incident.id);
         let mut message = Message::new(Outcome::Repair, Do::Repair, &["submit", "--repairs", &name]);
-        message.next.reference = Some(TIP);
+        message.next.reference = Some(onto.into());
         message.change = Some(change(id));
         message.incident = Some(name);
         message.checks.push(Check::new(&incident.check, "failed", &incident.findings, None, incident.log.as_deref()));
+        message
+    }
+
+    /// No answer, because the service cannot be reached.
+    pub fn unreachable(command: &[&str], text: &str) -> Self {
+        let mut message = Message::new(Outcome::Unknown, Do::Retry, command);
+        message.next.after_seconds = Some(30);
+        message.note = Some(text.into());
         message
     }
 

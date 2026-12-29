@@ -9,9 +9,9 @@ use crate::snapshot::Repo;
 use crate::workspace::lock;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Everything that was accepted.
 pub const TIP: &str = "refs/temsel/next";
@@ -20,6 +20,11 @@ pub struct Server<'a> {
     repo: &'a Repo,
     queue: Queue,
     base: String,
+    /// Changes are only judged, against the base branch of `origin`. Nothing is
+    /// merged, and `TIP` is not used.
+    observe: bool,
+    /// The last round failed, so that the next one tries one change alone.
+    failed: Option<i64>,
     pub checker: Checker<'a>,
 }
 
@@ -31,6 +36,19 @@ pub struct Checker<'a> {
     pub reused: AtomicU64,
     /// How long each check takes when it passes.
     cost: Mutex<BTreeMap<String, u64>>,
+    /// The commit whose temsel.toml counts, whatever a change says. None: that
+    /// of each change.
+    rules: Option<String>,
+    awake: Awake,
+}
+
+/// Knows whether the computer slept, or was too busy to do anything. A check
+/// that ran meanwhile did not have its time.
+struct Awake(Arc<Mutex<Beat>>);
+
+struct Beat {
+    last: (Instant, SystemTime),
+    slept: u64,
 }
 
 /// A check that failed on some commit.
@@ -51,8 +69,54 @@ impl<'a> Server<'a> {
     pub fn new(repo: &'a Repo, queue: Queue, jobs: usize) -> Result<Self> {
         let head = repo.commit_id(TIP).or_else(|_| repo.commit_id("HEAD"))?;
         let base = config_at(repo, &head)?.base;
-        let checker = Checker { repo, jobs, runs: AtomicU64::new(0), reused: AtomicU64::new(0), cost: Mutex::default() };
-        Ok(Server { repo, queue, base, checker })
+        Ok(Server { repo, queue, base, observe: false, failed: None, checker: Checker::new(repo, jobs) })
+    }
+
+    /// One that only judges.
+    pub fn observer(repo: &'a Repo, queue: Queue, base: String, jobs: usize) -> Self {
+        Server { repo, queue, base, observe: true, failed: None, checker: Checker::new(repo, jobs) }
+    }
+
+    /// Until the process is stopped. What goes wrong is told, and tried again.
+    pub fn observe(&mut self) -> ! {
+        let mut pause = 1;
+        loop {
+            match self.round() {
+                Ok(true) => (self.failed, pause) = (None, 1),
+                Ok(false) => std::thread::sleep(Duration::from_millis(200)),
+                Err(error) => {
+                    eprintln!("temsel: {error:#}");
+                    if let Err(error) = self.give_up() {
+                        eprintln!("temsel: {error:#}");
+                    }
+                    std::thread::sleep(Duration::from_secs(pause));
+                    pause = (pause * 2).min(60);
+                }
+            }
+        }
+    }
+
+    /// After an error the oldest change is tried alone. If that fails too, it is
+    /// answered, so that it does not keep the others from theirs.
+    fn give_up(&mut self) -> Result<()> {
+        let oldest = match self.queue.incident()? {
+            Some(incident) => self.queue.repairs(incident.id)?.into_iter().next(),
+            None => self.queue.next(1)?.into_iter().next(),
+        };
+        let id = oldest.map(|change| change.id);
+        if let Some(id) = id
+            && self.failed == Some(id)
+        {
+            let note = Some("could not be checked; the log of the service says why".into());
+            self.queue.finish(id, &Reply { note, ..Reply::new(End::Unknown) })?;
+        }
+        self.failed = id;
+        Ok(())
+    }
+
+    /// What a change is merged with.
+    fn onto(&self) -> String {
+        if self.observe { format!("origin/{}", self.base) } else { TIP.into() }
     }
 
     /// Until the process is stopped, or until there is nothing to do.
@@ -72,10 +136,14 @@ impl<'a> Server<'a> {
     /// False if there was nothing to do.
     fn round(&mut self) -> Result<bool> {
         let tip = self.tip()?;
+        if self.observe {
+            self.checker.rules = Some(tip.clone());
+        }
         if let Some(incident) = self.queue.incident()? {
             return self.repair(&tip, &incident);
         }
-        let changes = self.queue.next(self.queue.batch_size()?)?;
+        let size = if self.failed.is_some() { 1 } else { self.queue.batch_size()? };
+        let changes = self.queue.next(size)?;
         if changes.is_empty() {
             return Ok(false);
         }
@@ -88,6 +156,9 @@ impl<'a> Server<'a> {
 
     /// What was accepted, with what was pushed to the base branch meanwhile.
     fn tip(&self) -> Result<String> {
+        if self.observe {
+            return self.repo.commit_id(&format!("refs/remotes/origin/{}", self.base));
+        }
         let base = self.repo.commit_id(&format!("refs/remotes/origin/{}", self.base)).or_else(|_| self.repo.commit_id(&self.base))?;
         let Ok(tip) = self.repo.commit_id(TIP) else {
             self.repo.set_ref(TIP, &base, None)?;
@@ -118,7 +189,7 @@ impl<'a> Server<'a> {
             for change in changes.iter().filter(|c| !merged.contains(&c.id)) {
                 // One that conflicts only with another of the batch waits for its fate.
                 if let Err(files) = self.repo.merge(tip, &change.commit, "")? {
-                    let note = Some(format!("conflicts in {}; merge {TIP} into it and submit again", files.join(", ")));
+                    let note = Some(format!("conflicts in {}; merge {} into it and submit again", files.join(", "), self.onto()));
                     self.queue.finish(change.id, &Reply { note, files, ..Reply::new(End::Conflict) })?;
                 }
             }
@@ -130,11 +201,29 @@ impl<'a> Server<'a> {
                 return self.accept(tip, &commit, changes);
             };
             let before = self.checker.look(&failure.check, tip)?;
+            if self.observe && before.unknown.is_some() {
+                // That is not the fault of any of them, and nothing to repair either.
+                for change in &changes {
+                    self.refuse(
+                        &Culprit { change: change.clone(), outcome: before.clone(), note: Some(format!("{} gives no result either", self.onto())) },
+                        &failure.check,
+                    )?;
+                }
+                return Ok(());
+            }
             if !before.passed {
                 return self.queue.open_incident(&failure.check, &told(&before), before.log.as_deref(), tip);
             }
-            for culprit in self.checker.culprits(tip, &changes, &failure)? {
+            for mut culprit in self.checker.culprits(tip, &changes, &failure)? {
                 changes.retain(|c| c.id != culprit.change.id);
+                if self.observe && culprit.note.is_some() {
+                    // What it was merged after does not get into main here.
+                    let outcome = self.checker.look(&failure.check, &self.checker.join(tip, std::slice::from_ref(&culprit.change))?.0)?;
+                    if outcome.passed {
+                        continue;
+                    }
+                    culprit = Culprit { outcome, note: None, ..culprit };
+                }
                 self.refuse(&culprit, &failure.check)?;
             }
             first = Some(failure.check);
@@ -147,23 +236,37 @@ impl<'a> Server<'a> {
             // One was replaced while it was checked. The rest is tried again without it.
             return Ok(());
         }
-        self.repo.set_ref(TIP, commit, Some(tip))?;
+        if !self.observe {
+            self.repo.set_ref(TIP, commit, Some(tip))?;
+        }
         for change in changes {
-            self.queue.finish(change.id, &Reply::new(End::Accepted))?;
+            self.queue.finish(change.id, &self.good(tip, &change)?)?;
         }
         Ok(())
     }
 
+    /// The answer to a change that passed all checks.
+    fn good(&self, tip: &str, change: &Change) -> Result<Reply> {
+        if !self.observe {
+            return Ok(Reply::new(End::Accepted));
+        }
+        let files: Vec<_> = self.repo.touched(tip, &change.commit)?.into_iter().filter(|file| file == config::FILE).collect();
+        Ok(Reply { end: if files.is_empty() { End::Passed } else { End::NeedsApproval }, files, ..Reply::new(End::Passed) })
+    }
+
     fn refuse(&self, culprit: &Culprit, check: &str) -> Result<()> {
         let Culprit { change, outcome, note } = culprit;
-        let reply = Reply { check: Some(check.into()), findings: told(outcome), note: note.clone(), log: outcome.log.clone(), ..Reply::new(End::Refused) };
+        let end = if self.observe && outcome.unknown.is_some() { End::Unknown } else { End::Refused };
+        let reply = Reply { check: Some(check.into()), findings: told(outcome), note: note.clone(), log: outcome.log.clone(), ..Reply::new(end) };
         self.queue.finish(change.id, &reply)
     }
 
     /// While the tip is broken nothing else is run.
     fn repair(&mut self, tip: &str, incident: &Incident) -> Result<bool> {
         if tip != incident.tip {
-            if self.checker.look(&incident.check, tip)?.passed {
+            let now = self.checker.look(&incident.check, tip)?;
+            // Without a result, the next batch finds out.
+            if now.passed || self.observe && now.unknown.is_some() {
                 self.queue.close_incident(incident.id)?;
             } else {
                 self.queue.still_broken(incident.id, tip)?;
@@ -171,13 +274,17 @@ impl<'a> Server<'a> {
             return Ok(true);
         }
         let Some(change) = self.queue.repairs(incident.id)?.into_iter().next() else {
-            self.queue.ask_another(incident)?;
+            if self.observe {
+                self.queue.ask_one_present(incident)?;
+            } else {
+                self.queue.ask_another(incident)?;
+            }
             return Ok(false);
         };
         let commit = match self.repo.merge(tip, &change.commit, &message(&change))? {
             Ok(commit) => commit,
             Err(files) => {
-                let note = Some(format!("conflicts in {}; start from {TIP}", files.join(", ")));
+                let note = Some(format!("conflicts in {}; start from {}", files.join(", "), self.onto()));
                 self.queue.finish(change.id, &Reply { note, files, ..Reply::new(End::Conflict) })?;
                 return Ok(true);
             }
@@ -188,6 +295,11 @@ impl<'a> Server<'a> {
                 self.refuse(&Culprit { change, outcome: failure.outcome, note: None }, &failure.check)?;
                 return Ok(true);
             }
+        }
+        if self.observe {
+            // It is repaired once this is in main.
+            self.queue.finish(change.id, &self.good(tip, &change)?)?;
+            return Ok(true);
         }
         self.repo.set_ref(TIP, &commit, Some(tip))?;
         self.queue.finish(change.id, &Reply::new(End::Accepted))?;
@@ -200,7 +312,48 @@ impl<'a> Server<'a> {
     }
 }
 
-impl Checker<'_> {
+impl Awake {
+    /// A longer time without a beat is sleep.
+    const GAP: Duration = Duration::from_secs(5);
+
+    fn new() -> Self {
+        let beat = Arc::new(Mutex::new(Beat { last: (Instant::now(), SystemTime::now()), slept: 0 }));
+        let weak = Arc::downgrade(&beat);
+        std::thread::spawn(move || {
+            while let Some(beat) = weak.upgrade() {
+                Self::beat(&beat);
+                drop(beat);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        Awake(beat)
+    }
+
+    /// How often it slept so far.
+    fn slept(&self) -> u64 {
+        Self::beat(&self.0)
+    }
+
+    fn beat(beat: &Mutex<Beat>) -> u64 {
+        let mut beat = beat.lock().unwrap();
+        let now = (Instant::now(), SystemTime::now());
+        // The first clock may stand still meanwhile, and the second one be set.
+        let gap = (now.0 - beat.last.0).max(now.1.duration_since(beat.last.1).unwrap_or_default());
+        beat.slept += u64::from(gap > Self::GAP);
+        beat.last = now;
+        beat.slept
+    }
+}
+
+impl<'a> Checker<'a> {
+    fn new(repo: &'a Repo, jobs: usize) -> Self {
+        Checker { repo, jobs, runs: AtomicU64::new(0), reused: AtomicU64::new(0), cost: Mutex::default(), rules: None, awake: Awake::new() }
+    }
+
+    fn config(&self, commit: &str) -> Result<Config> {
+        config_at(self.repo, self.rules.as_deref().unwrap_or(commit))
+    }
+
     /// A commit with these changes on top of the tip, and which of them merged.
     fn join(&self, tip: &str, changes: &[Change]) -> Result<(String, BTreeSet<i64>)> {
         let mut commit = tip.to_string();
@@ -219,7 +372,7 @@ impl Checker<'_> {
     /// ones come sooner, because the search for who is to blame repeats the check.
     fn failure(&self, commit: &str, first: Option<&str>, passed: &mut BTreeSet<String>) -> Result<Option<Failure>> {
         let fail = |check: &str, outcome: Outcome| Some(Failure { commit: commit.into(), check: check.into(), outcome });
-        let config = match config_at(self.repo, commit) {
+        let config = match self.config(commit) {
             Ok(config) => config,
             Err(_) => return Ok(fail(config::FILE, self.look(config::FILE, commit)?)),
         };
@@ -256,7 +409,7 @@ impl Checker<'_> {
     /// What one check says of a commit. One that the commit does not have passes.
     fn look(&self, check: &str, commit: &str) -> Result<Outcome> {
         let passed = Outcome { passed: true, unknown: None, findings: vec![], log: None, reused: true, millis: 0 };
-        let (manifest, config) = match self.repo.revision(commit).and_then(|manifest| Ok((config_at(self.repo, commit)?, manifest))) {
+        let (manifest, config) = match self.repo.revision(commit).and_then(|manifest| Ok((self.config(commit)?, manifest))) {
             Ok((config, manifest)) => (manifest, config),
             Err(error) => {
                 let finding = Finding { place: config::FILE.into(), message: format!("{error:#}"), certain: true };
@@ -265,8 +418,25 @@ impl Checker<'_> {
         };
         let Some(definition) = config.check.get(check) else { return Ok(passed) };
         // A database connection belongs to one thread.
-        let outcome = Engine::new(self.repo)?.outcome(check, definition, &manifest)?;
-        if outcome.reused { &self.reused } else { &self.runs }.fetch_add(1, Relaxed);
+        let engine = Engine::new(self.repo)?;
+        let (mut tries, mut slept) = (0, 0);
+        let outcome = loop {
+            let before = self.awake.slept();
+            let outcome = engine.outcome(check, definition, &manifest)?;
+            if outcome.reused { &self.reused } else { &self.runs }.fetch_add(1, Relaxed);
+            if self.rules.is_none() || outcome.unknown.is_none() {
+                break outcome;
+            }
+            // No result is no answer yet: it is tried twice, not counting those that were slept through.
+            if slept < 5 && self.awake.slept() != before {
+                slept += 1;
+                continue;
+            }
+            tries += 1;
+            if tries == 2 {
+                break outcome;
+            }
+        };
         if outcome.passed {
             self.cost.lock().unwrap().insert(check.into(), outcome.millis);
         }
