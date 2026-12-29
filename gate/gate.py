@@ -126,7 +126,7 @@ def errors(log):
     found = [problem(at, text) for text, at in re.findall(r"^(error(?:\[E\d+\])?: .+)\n\s*--> (\S+)", log, re.M)]
     if not found:
         panics = dict(re.findall(r"^thread '([^']+)'.* panicked at \S+\n(.+)", log, re.M))
-        found = [problem(name, panics.get(name, "failed")) for name in dict.fromkeys(re.findall(r"^test (\S+) \.\.\. FAILED$", log, re.M))]
+        found = [problem(name, panics.get(name, "failed"), test=True) for name in dict.fromkeys(re.findall(r"^test (\S+) \.\.\. FAILED$", log, re.M))]
     return found or [problem("", "\n".join(log.strip().splitlines()[-3:]), coarse=True)]
 
 
@@ -182,8 +182,10 @@ class Judge:
         again = tree.tests(*which)
         if not again:
             return self.note(name, "flaky", start, first)
-        old = {p["fingerprint"] for p in self.before.tests(*which)}
-        mine = [p for p in again if p["fingerprint"] not in old]
+        # A test that fails on main says nothing about the change, however it fails.
+        same = lambda p: p["place"] if p.get("test") else p["fingerprint"]
+        old = {same(p) for p in self.before.tests(*which)}
+        mine = [p for p in again if same(p) not in old]
         return self.note(name, "refused", start, mine) if mine else self.note(name, "base_broken", start, again)
 
     def judge(self, change, exempt=()):

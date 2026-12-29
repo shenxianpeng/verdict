@@ -80,6 +80,8 @@ number of merges and the limit at 95% confidence are always given with it.
 - Tests that pass for a wrong idea of what was wanted: not seen.
 - The change runs on the machine that judges it. Code that means harm could
   change its own answer. So only for those who may write to the repository.
+- The workflow that judges is taken from the change. Another one, from main, says
+  so when the change touches `.github/`, and then the answer does not stand.
 - Whoever may write can also set the mark that the gate passed. A GitHub App of
   its own would prevent that, and would tell a person's approval from one that
   an agent gives with the account of that person.

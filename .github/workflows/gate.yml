@@ -1,10 +1,11 @@
 name: Gate
 
-# docs/gate.md. A dry run: it answers on the pull request and merges nothing.
-# The workflow, the gate and the engine come from main, never from the change.
+# docs/gate.md. A dry run: it merges nothing. The gate and the engine come from
+# main, not from the change. This file does come from the change, so it can write
+# nowhere, and gate-answer.yml, which is from main, looks whether it was changed.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
 
 permissions: {}
@@ -39,8 +40,12 @@ jobs:
           URL: ${{ github.server_url }}/${{ github.repository }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          git clone -q gate work
-          git -C work fetch -q "$URL" "$HEAD"
+          # The gate runs as root, see below, and in a sandbox root has no more
+          # rights than others: what it needs must be its own, or open to all.
+          sudo git config --system --add safe.directory '*'
+          sudo git clone -q gate work
+          sudo git -C work fetch -q "$URL" "$HEAD"
+          chmod 755 "$HOME"
           cargo fetch --locked --manifest-path gate/Cargo.toml
           git -C gate fetch -q "$URL" verdict-evidence && git -C gate show FETCH_HEAD:records.jsonl > work.records.jsonl || touch work.records.jsonl
           wc -l < work.records.jsonl > before
@@ -54,7 +59,8 @@ jobs:
         run: |
           say() { printf '%s\n' "$BODY" | tr -d '\r' | sed -n "s/^$1: *//p" | head -1; }
           agent=$(say Agent)
-          python3 -u gate/gate/gate.py judge work "$HEAD" --base "$BASE" --topic "$TOPIC" \
+          # As root, until src/sandbox lets others write to /dev/null with >.
+          sudo env "PATH=$PATH" "HOME=$HOME" python3 -u gate/gate/gate.py judge work "$HEAD" --base "$BASE" --topic "$TOPIC" \
             --agent "${agent:-$AUTHOR}" --model "$(say Model)" --intent "$(say Intent)" | tee answer || true
           test -s answer
           tail -n "+$(($(cat before) + 1))" work.records.jsonl > record.jsonl
@@ -65,34 +71,3 @@ jobs:
           path: |
             answer
             record.jsonl
-
-  tell:
-    needs: judge
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # for the branch verdict-evidence
-      pull-requests: write # for the answer
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: answer
-          path: new
-      - name: Keep the record
-        run: |
-          git fetch -q origin verdict-evidence && git worktree add -q evidence origin/verdict-evidence ||
-            { git worktree add -q --detach evidence && cd evidence && git checkout -q --orphan verdict-evidence && git rm -rfq . && cd ..; }
-          python3 -c 'import json, sys; [json.loads(line) for line in open("new/record.jsonl")]'
-          cat new/record.jsonl >> evidence/records.jsonl
-          cd evidence
-          git add records.jsonl
-          git -c user.name=gate -c user.email=gate@users.noreply.github.com commit -qm "Answer"
-          git push -q origin HEAD:verdict-evidence
-      - name: Answer
-        env:
-          PULL: ${{ github.event.pull_request.number }}
-        run: |
-          { echo "Dry run of the gate, nothing is merged:"; echo; sed 's/^/    /' new/answer; } > body
-          gh api "repos/$GITHUB_REPOSITORY/issues/$PULL/comments" -F body=@body > /dev/null
