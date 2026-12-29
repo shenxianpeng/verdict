@@ -405,11 +405,6 @@ fn helper(path: &str) -> Option<String> {
 
 /// A string in the memory of a process.
 fn read_string(pid: pid_t, mut address: u64) -> Option<String> {
-    // Linux ignores the highest byte of an address here, and programs may keep
-    // something in it.
-    if cfg!(target_arch = "aarch64") {
-        address &= !(0xff << 56);
-    }
     let mut text = Vec::new();
     while address != 0 && text.len() < libc::PATH_MAX as usize {
         // Up to the end of the page: the next one may not be there.
