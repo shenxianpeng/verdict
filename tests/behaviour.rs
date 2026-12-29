@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 const ORACLE: &str = r#"
 [[check]]
 name = "test"
-run = "sh cli.sh --version"
+run = "sh smoke.sh"
 
 [[contract]]
 name = "cli"
@@ -35,7 +35,10 @@ max_regress = 300
 const CLI: &str = "case \"$1\" in\n--help) echo 'usage: cli [--fast] [--out FILE]'; echo '  --fast  hurry';;\n--version) echo 1;;\nesac\n";
 
 fn repo() -> Repo {
-    Repo::oracle(&[("cli.sh", CLI), ("schema.txt", "id: int\nname: text\n")], ORACLE)
+    Repo::oracle(
+        &[("cli.sh", CLI), ("smoke.sh", "sh cli.sh --version\n"), ("schema.txt", "id: int\nname: text\n")],
+        ORACLE,
+    )
 }
 
 fn verdict(repo: &Repo, fork: &Path) -> Value {

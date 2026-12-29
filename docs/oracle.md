@@ -79,6 +79,8 @@ allow_files = 10
 allow_lines = 400
 # Every changed path must be under one of these. Empty: any.
 allow_paths = []
+# Let a change that adds files in sealed places (new tests) in without a person.
+allow_new_tests = false
 # Let a change in although its runs could not be watched (macOS).
 allow_unwatched = false
 # Let in alone only changes whose intent an owner sealed.
@@ -116,14 +118,30 @@ known, by anyone who asks.
 
 ## What the verifier holds against a change, beyond its tests
 
-- **Sealed files** are restored from the baseline before the oracle runs. If
-  the change has its own version, the oracle runs a second time with it, and
-  both must hold; the change still needs an owner.
+- **Sealed places** are as the baseline has them when the oracle runs: files
+  the change modified or deleted there are restored, and files it added there
+  are set aside. A new file of tests can change what the old tests see (it is
+  imported before them, it can replace a function), so it is no part of the
+  exam on the change that brings it. Then the oracle runs a second time with
+  the change's own version, and both runs must hold.
+- **A change in a sealed place needs an owner**, also when it only adds tests:
+  `oracle-changed`, `oracle-extended`. An owner reads the new tests and runs
+  `temsel approve`; reading the exam instead of the code is what is left of
+  review. Tests that an owner sealed into the intent (`--accept`) need nothing
+  more. `[policy] allow_new_tests = true` lets added tests in without a
+  person, at the risk that one of them quietly weakens the exam for every
+  later change.
 - **Tests that are gone or skipped** compared with the baseline, and test files
   with fewer assertions, are `unknown`: a person looks.
-- **Files that change how every test runs** (`conftest.py`, `pytest.ini`,
-  `tox.ini`, `setup.cfg`, `jest.config.*`, `vitest.config.*`, `.mocharc*`,
-  `build.rs`, `sitecustomize.py`, …) are `unknown`.
+- **Files that can change how the oracle's commands run** are `unknown`
+  (`harness-changed`): files that test tools read on their own
+  (`conftest.py`, `pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`,
+  `sitecustomize.py`, `package.json`, `jest.config.*`, `vitest.config.*`,
+  `.mocharc*`, `build.rs`, `.cargo/`, `rust-toolchain*`, `Makefile`,
+  `justfile`, …); a file that a check's command names (`sh run_tests.sh`);
+  and a new file or directory at the top that is named like a word of a
+  command (`pytest.py` beside `python3 -m pytest` would be run in place of
+  pytest). Seal the scripts your checks run, and none of this needs a guess.
 - **Contracts** are compared line by line with the baseline's. A difference is
   refuted unless an owner sealed an intent with `--may-change NAME`.
 - **Budgets** are measured on the change and, before anything is blamed, again

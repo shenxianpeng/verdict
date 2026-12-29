@@ -191,7 +191,7 @@ oracle, and needs an owner. All of it: [docs/oracle.md](docs/oracle.md).
 | Ruling | Refuted or unknown when |
 |---|---|
 | `scope` | a forbidden path is touched; a path the intent does not name |
-| `oracle` | sealed files or test harness files changed; tests removed, skipped, or with fewer assertions |
+| `oracle` | sealed files changed or tests added (the exam runs without them, and an owner reads them); files changed that decide how tests run; tests removed, skipped, or with fewer assertions |
 | `check:NAME` | a test fails that passes on the baseline, on the sealed tests or on the change's own |
 | `contract:NAME` | an interface differs from the baseline's, unless an owner sealed that it would |
 | `budget:NAME` | a measure is over its limit, or grew more than allowed against the baseline measured now |

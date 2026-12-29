@@ -9,8 +9,14 @@ use anyhow::Result;
 pub struct Touched {
     /// Every path that differs, with `A`, `M` or `D`.
     pub changed: Vec<(char, String)>,
-    /// Sealed files that the change modified or deleted. New files in a sealed place are fine.
+    /// Sealed files that the change modified or deleted.
     pub sealed: Vec<String>,
+    /// Files that the change adds where the exam is kept. A new file of tests
+    /// can change what the old ones see, so it is no part of the exam until
+    /// an owner says so.
+    pub added: Vec<String>,
+    /// Files that an owner sealed into the intent: the exam, whatever the author did to them.
+    pub given: Vec<String>,
     pub forbidden: Vec<String>,
     /// Paths outside what the intent said the change would touch.
     pub outside: Vec<String>,
@@ -21,6 +27,7 @@ pub fn touched(
     git: &Git,
     config: &Config,
     intent: Option<&Intent>,
+    by_owner: bool,
     base: &str,
     tree: &str,
 ) -> Result<Touched> {
@@ -34,8 +41,13 @@ pub fn touched(
         if forbidden.matches(path) {
             found.forbidden.push(path.clone());
         }
-        if sealed.matches(path) && *status != 'A' {
+        if by_owner && accept.is_some_and(|a| a.contains_key(path)) {
+            // What an owner sealed into the intent is the exam already.
+            found.given.push(path.clone());
+        } else if sealed.matches(path) && *status != 'A' {
             found.sealed.push(path.clone());
+        } else if sealed.matches(path) {
+            found.added.push(path.clone());
         }
         // The files that say when the work is done are part of the task, wherever they are.
         if !touch.empty && !touch.matches(path) && !accept.is_some_and(|a| a.contains_key(path)) {

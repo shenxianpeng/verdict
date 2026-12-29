@@ -259,9 +259,15 @@ pub fn verify(store: &Store, ids: &[String], key: Option<&str>, fresh: bool) -> 
                     format!("the baseline moved, and these no longer merge: {}", paths.join(", ")),
                 );
                 session.next.push("fork again from the baseline and carry the change over".to_string());
-                let radius =
-                    scope::touched(&store.git, &config, part.intent.as_ref(), &part.base_tree, &part.tree)?
-                        .radius(&config)?;
+                let radius = scope::touched(
+                    &store.git,
+                    &config,
+                    part.intent.as_ref(),
+                    part.by_owner,
+                    &part.base_tree,
+                    &part.tree,
+                )?
+                .radius(&config)?;
                 let answer =
                     verify::finish(store, session, &verifier, &part.id, part.tree.clone(), radius, &[])?;
                 lines[i] = Some(line_of(&part.id, &answer.json));
@@ -272,7 +278,8 @@ pub fn verify(store: &Store, ids: &[String], key: Option<&str>, fresh: bool) -> 
             lines[i] = Some(leave("nothing differs from the baseline any more".to_string()));
             continue;
         }
-        let touched = scope::touched(&store.git, &config, part.intent.as_ref(), &baseline.tree, &land)?;
+        let touched =
+            scope::touched(&store.git, &config, part.intent.as_ref(), part.by_owner, &baseline.tree, &land)?;
         let radius = touched.radius(&config)?;
         let mut session = session();
         verify::rule_first(&mut session, &touched, &land, part.intent.as_ref(), part.by_owner)?;
@@ -292,6 +299,13 @@ pub fn verify(store: &Store, ids: &[String], key: Option<&str>, fresh: bool) -> 
             lines[i] = Some(leave(format!(
                 "a person must look ({}), so it does not ride along: temsel verify {}",
                 doubts.join(", "),
+                short(&part.id)
+            )));
+            continue;
+        }
+        if !touched.added.is_empty() {
+            lines[i] = Some(leave(format!(
+                "it adds tests, which are tried apart from the exam: temsel verify {}",
                 short(&part.id)
             )));
             continue;

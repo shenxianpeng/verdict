@@ -245,3 +245,88 @@ fn the_tests_of_an_intent_are_the_exam() {
     repo.ok(&["merge", &claim]);
     assert!(repo.git(&["show", "refs/temsel/baseline:tests/extra.sh"]).contains("mul 2 3"));
 }
+
+/// An exam with a place for local additions, as test harnesses have them (`conftest.py`, a setup file).
+fn with_a_hook(policy: &str) -> Repo {
+    let mut files = CALC.to_vec();
+    let run = CALC[1].1.replace(
+        ". ./lib.sh\n",
+        ". ./lib.sh\nfor f in tests/local_*.sh; do [ -f \"$f\" ] && . \"$f\"; done\n",
+    );
+    files[1] = ("tests/run.sh", &run);
+    Repo::oracle(&files, &format!("{CALC_ORACLE}{policy}"))
+}
+
+#[test]
+fn a_new_file_of_tests_cannot_change_what_the_old_ones_see() {
+    for policy in ["", "\n[policy]\nallow_new_tests = true\nallow_unwatched = true\n"] {
+        let repo = with_a_hook(policy);
+        let fork = repo.fork("work");
+        // The code is broken, and a new file beside the tests puts the right answer back, only for the tests.
+        write(&fork, "lib.sh", BROKEN);
+        write(&fork, "tests/local_fix.sh", "sub() { echo $(($1 - $2)); }\n");
+        assert_eq!(repo.temsel_in(&fork, &["check"]).json["ok"], true, "the author's own run is green");
+        let claim = propose(&repo, &fork);
+        let out = repo.temsel(&["verify", &claim]);
+        assert_eq!(out.json["decision"], "BLOCK", "{}", out.raw);
+        // The exam ran without the new file, and there the test fails.
+        let exam = out.json["rulings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["code"] == "fails")
+            .unwrap_or_else(|| panic!("{}", out.raw));
+        assert_eq!(exam["failures"][0]["test"], "subtracts");
+    }
+}
+
+#[test]
+fn new_tests_need_an_owner_unless_the_policy_lets_them_in() {
+    let repo = with_a_hook("");
+    let fork = repo.fork("work");
+    write(&fork, "lib.sh", GOOD);
+    write(&fork, "tests/more.sh", "echo 'ok 1 - more'\n");
+    let note = repo.ok_in(&fork, &["check"]);
+    assert_eq!(note["notes"][0]["code"], "new-tests", "{note}");
+    let claim = propose(&repo, &fork);
+    let out = repo.temsel(&["verify", &claim]);
+    assert_eq!(out.json["decision"], "REVIEW", "{}", out.raw);
+    assert_eq!(ruling(&out.json, "oracle")["code"], "oracle-extended");
+    // An owner looks at the new tests, and then it goes in.
+    repo.ok(&["approve", &claim, "-m", "the new test is fine"]);
+    repo.ok(&["merge", &claim]);
+
+    let repo = with_a_hook("\n[policy]\nallow_new_tests = true\nallow_unwatched = true\n");
+    let fork = repo.fork("work");
+    write(&fork, "lib.sh", GOOD);
+    write(&fork, "tests/more.sh", "echo 'ok 1 - more'\n");
+    let claim = propose(&repo, &fork);
+    let out = repo.temsel(&["verify", &claim]);
+    assert_eq!(out.json["decision"], "ALLOW", "{}", out.raw);
+}
+
+#[test]
+fn a_file_that_takes_the_place_of_the_test_runner_is_seen() {
+    // `sh tests/run.sh` is the exam. A new `sh.py` is nothing; a changed Makefile, or a
+    // new top-level thing named like a word of the command, can run in its place.
+    let mut files = CALC.to_vec();
+    files.push(("lint.sh", "echo 'ok 1 - tidy'\n"));
+    let oracle = format!("{CALC_ORACLE}\n[[check]]\nname = \"lint\"\nrun = \"sh lint.sh\"\n");
+    let repo = Repo::oracle(&files, &oracle);
+    for (path, text, review) in [
+        ("Makefile", "test:\n\ttrue\n", true),
+        ("lint.sh", "echo 'ok 1 - tidy'\n# the same, said otherwise\n", true),
+        ("sh", "#!/bin/sh\necho 'ok 1 - adds'\n", true),
+        ("docs/sh.md", "about sh\n", false),
+        ("notes.md", "nothing to do with it\n", false),
+    ] {
+        let fork = repo.fork("work");
+        write(&fork, path, text);
+        let claim = propose(&repo, &fork);
+        let out = repo.temsel(&["verify", &claim]);
+        let harness = out.json["rulings"].as_array().unwrap().iter().any(|r| r["code"] == "harness-changed");
+        assert_eq!(harness, review, "{path}: {}", out.raw);
+        assert_eq!(out.json["decision"], if review { "REVIEW" } else { "ALLOW" }, "{path}: {}", out.raw);
+        repo.ok(&["drop", "work"]);
+    }
+}

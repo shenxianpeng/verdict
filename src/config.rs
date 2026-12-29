@@ -207,6 +207,12 @@ pub struct Policy {
     /// Every changed path must be under one of these. Empty: any path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_paths: Vec<String>,
+    /// Whether a change may add files where the exam is kept (new tests) and
+    /// still go in with no person looking. Either way the exam is run without
+    /// them on the change that adds them. Once in, they are part of the exam,
+    /// and a file of tests can change what other tests see: that is the risk.
+    #[serde(default)]
+    pub allow_new_tests: bool,
     /// Whether a run that could not be watched for network use and secrets may still be let in.
     #[serde(default)]
     pub allow_unwatched: bool,
@@ -221,6 +227,7 @@ impl Default for Policy {
             allow_files: default_files(),
             allow_lines: default_lines(),
             allow_paths: Vec::new(),
+            allow_new_tests: false,
             allow_unwatched: false,
             owner_intent: false,
         }

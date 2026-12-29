@@ -118,8 +118,11 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
     let signer = Identity::load_or_create(&place.author)?;
     let tree = Git::at(&place.root).write_working_tree(&store.tmp())?;
     let (snapshot, body) = snapshot::make(store, &tree, snapshot::environment(store, &config)?)?;
-    let intent = place.intent.as_deref().map(|id| intent(store, id)).transpose()?.map(|(intent, _)| intent);
-    let touched = scope::touched(&store.git, &config, intent.as_ref(), &place.base_tree, &tree)?;
+    let sealed = place.intent.as_deref().map(|id| intent(store, id)).transpose()?;
+    let by_owner =
+        sealed.as_ref().is_some_and(|(_, by)| by.as_ref().is_some_and(|by| config.trust.owners.contains(by)));
+    let intent = sealed.map(|(intent, _)| intent);
+    let touched = scope::touched(&store.git, &config, intent.as_ref(), by_owner, &place.base_tree, &tree)?;
     let examiner = Examiner { store, config: &config, signer: &signer, trusted: None, fresh };
     let past = Examiner { store, config: &config, signer: &signer, trusted: None, fresh: false };
 
@@ -222,6 +225,18 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
         "sealed",
         &touched.sealed,
         "these are sealed: the verifier runs the baseline's, and an owner must approve yours",
+    );
+    if !config.policy.allow_new_tests {
+        note(
+            "new-tests",
+            &touched.added,
+            "these are new where the exam is kept: the verifier runs the exam without them, and an owner must approve them",
+        );
+    }
+    note(
+        "harness",
+        &crate::verify::harness(store, &config, &touched, &place.base_tree),
+        "these can change how the oracle's commands run, so a person will be asked",
     );
     note("outside-intent", &touched.outside, "the intent does not name these, so a person will be asked");
     let radius = touched.radius(&config)?;

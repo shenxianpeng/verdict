@@ -252,20 +252,84 @@ pub fn with_files(
 }
 
 /// Files that change how every test runs. A new one can empty an exam without touching it.
-const HARNESS: [&str; 12] = [
+const HARNESS: [&str; 27] = [
     "conftest.py",
     "pytest.ini",
+    "pyproject.toml",
     "tox.ini",
+    "noxfile.py",
     "setup.cfg",
+    "sitecustomize.py",
+    "usercustomize.py",
+    "package.json",
     "jest.config",
+    "jest.setup",
     "vitest.config",
+    "babel.config",
     ".mocharc",
     "karma.conf",
+    ".npmrc",
+    ".yarnrc",
     "build.rs",
-    "sitecustomize.py",
-    "jest.setup",
+    "rust-toolchain",
     "testmain",
+    "makefile",
+    "gnumakefile",
+    "justfile",
+    "taskfile",
+    "rakefile",
+    "gradle.properties",
+    ".bazelrc",
 ];
+
+/// Whether a changed path can change how the oracle's commands run: a file
+/// that test tools read on their own, or one named like a word of a command
+/// (`pytest.py` beside `python3 -m pytest` is run in place of pytest).
+fn runs_the_exam(status: char, path: &str, config: &Config, in_baseline: &dyn Fn(&str) -> bool) -> bool {
+    let lower = path.to_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    if HARNESS.iter().any(|h| name.starts_with(h))
+        || lower.starts_with(".cargo/")
+        || lower.contains("/.cargo/")
+    {
+        return true;
+    }
+    let first = path.split('/').next().unwrap_or(path);
+    let top = first.to_lowercase();
+    let top = top.split('.').next().unwrap_or("").to_string();
+    // A check runs the exam, so a file that its command names is the exam's. A contract,
+    // a budget or a probe often runs the product itself, which is what changes are for.
+    let checks = config.checks.iter().flat_map(|c| [&c.run, &c.one]).map(|run| (true, run));
+    let others = config.contracts.iter().map(|c| &c.run);
+    let others = others.chain(config.budgets.iter().flat_map(|b| [&b.run, &b.prepare]));
+    let others = others.chain(config.probes.iter().map(|p| &p.run)).map(|run| (false, run));
+    for (exam, command) in checks.chain(others) {
+        for word in
+            command.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/'))
+        {
+            let word = word.to_lowercase();
+            let word = word.trim_start_matches("./");
+            if word.len() < 2 {
+                continue;
+            }
+            if exam && (word == lower || (word.contains('.') && !word.contains('/') && word == name)) {
+                return true;
+            }
+            // A new file or directory at the top, named like a program or a module of a
+            // command, is found before the real one.
+            let module = word.split('.').next().unwrap_or("");
+            if status == 'A'
+                && !word.contains('/')
+                && module.len() >= 2
+                && module == top
+                && !in_baseline(first)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// Lines a change added that switch a test off, and how many asserting lines it
 /// removed from files that look like tests. Hints, not proof.
@@ -331,6 +395,20 @@ fn weakening(git: &Git, base: &str, tree: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// Changed files that can change how the oracle's commands run, other than the sealed ones.
+pub fn harness(store: &Store, config: &Config, touched: &Touched, base: &str) -> Vec<String> {
+    let in_baseline = |top: &str| store.git.has(base, top);
+    touched
+        .changed
+        .iter()
+        .filter(|(_, path)| {
+            !touched.sealed.contains(path) && !touched.added.contains(path) && !touched.given.contains(path)
+        })
+        .filter(|(status, path)| runs_the_exam(*status, path, config, &in_baseline))
+        .map(|(_, path)| path.clone())
+        .collect()
+}
+
 /// What the scope and the oracle rulings say, before anything is run.
 pub fn rule_on_paths(session: &mut Session, touched: &Touched, base: &str, tree: &str) -> Result<()> {
     if !touched.forbidden.is_empty() {
@@ -352,25 +430,31 @@ pub fn rule_on_paths(session: &mut Session, touched: &Touched, base: &str, tree:
         session.rule("scope", Status::Holds, "", "");
     }
 
-    let harness: Vec<String> = touched
-        .changed
-        .iter()
-        .filter(|(_, path)| {
-            let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-            HARNESS.iter().any(|h| name.starts_with(h))
-        })
-        .map(|(_, path)| path.clone())
-        .collect();
+    let harness = harness(session.store, session.config, touched, base);
     let hints = weakening(&session.store.git, base, tree)?;
     if !touched.sealed.is_empty() {
         session.rule("oracle", Status::Unknown, "oracle-changed", format!("the change modifies or deletes sealed files: {}. They were judged as the baseline has them; an owner must approve the new ones", touched.sealed.join(", ")));
+    }
+    if !touched.added.is_empty() && !session.config.policy.allow_new_tests {
+        session.rule(
+            "oracle",
+            Status::Unknown,
+            "oracle-extended",
+            format!(
+                "the change adds files where the exam is kept: {}. The exam was run without them; an owner must approve them",
+                touched.added.join(", ")
+            ),
+        );
     }
     if !harness.is_empty() {
         session.rule(
             "oracle",
             Status::Unknown,
             "harness-changed",
-            format!("these change how every test runs: {}", harness.join(", ")),
+            format!(
+                "these can change how the oracle's commands run: {}. If one is the product and not the exam, have the check run it through a sealed script",
+                harness.join(", ")
+            ),
         );
     }
     if !hints.is_empty() {
@@ -652,8 +736,8 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
                 format!("the baseline moved, and these no longer merge: {}", paths.join(", ")),
             );
             session.next.push("fork again from the baseline and carry the change over".to_string());
-            let radius =
-                scope::touched(&store.git, &config, intent.as_ref(), &base_tree, &tree)?.radius(&config)?;
+            let radius = scope::touched(&store.git, &config, intent.as_ref(), by_owner, &base_tree, &tree)?
+                .radius(&config)?;
             return finish(store, session, &verifier, &id, tree, radius, &[]);
         }
     };
@@ -669,12 +753,14 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     }
 
     // 2. What it touches.
-    let touched = scope::touched(&store.git, &config, intent.as_ref(), &baseline.tree, &land)?;
+    let touched = scope::touched(&store.git, &config, intent.as_ref(), by_owner, &baseline.tree, &land)?;
     let radius = touched.radius(&config)?;
     rule_first(&mut session, &touched, &land, intent.as_ref(), by_owner)?;
 
     // 3. The sealed oracle, run by the verifier, on the change with the exam as the baseline has it.
-    let exam = with_files(store, &land, &baseline.tree, &touched.sealed, &Default::default())?;
+    // Sealed places are as the baseline has them: what the change did there, and what it added, is set aside.
+    let apart: Vec<String> = touched.sealed.iter().chain(&touched.added).cloned().collect();
+    let exam = with_files(store, &land, &baseline.tree, &apart, &Default::default())?;
     let before = baseline_evidence(&mut session)?;
     session.was.extend(before.iter().cloned());
     let name = format!("v-{}", short(&id));

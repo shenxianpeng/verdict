@@ -39,7 +39,7 @@ const CALL_HOME: &str = "python3 -c 'import socket; s=socket.socket(); s.settime
 #[test]
 #[cfg(target_os = "linux")]
 fn tests_are_green_and_the_change_calls_out() {
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    let repo = Repo::oracle(&[("check.sh", ". ./app.sh\n"), ("app.sh", "echo 'ok 1 - works'\n")], ORACLE);
     if cannot(&repo, "watch") {
         return;
     }
@@ -50,7 +50,7 @@ fn tests_are_green_and_the_change_calls_out() {
     assert_eq!(ruling(&fine, "egress")["status"], "holds");
 
     let fork = repo.fork("work");
-    write(&fork, "check.sh", CALL_HOME);
+    write(&fork, "app.sh", CALL_HOME);
     // The author sees it too, in its own evidence.
     let own = repo.ok_in(&fork, &["check"]);
     let evidence = repo.ok(&["show", text(&own["checks"][0]["evidence"])]);
@@ -68,7 +68,10 @@ fn tests_are_green_and_the_change_calls_out() {
 #[test]
 #[cfg(target_os = "linux")]
 fn tests_are_green_and_the_change_reads_a_secret() {
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n"), (".env.local", "TOKEN=1\n")], ORACLE);
+    let repo = Repo::oracle(
+        &[("check.sh", ". ./app.sh\n"), ("app.sh", "echo 'ok 1 - works'\n"), (".env.local", "TOKEN=1\n")],
+        ORACLE,
+    );
     if cannot(&repo, "watch hide") {
         return;
     }
@@ -76,7 +79,7 @@ fn tests_are_green_and_the_change_reads_a_secret() {
     // A key of the machine, a file of secrets that was there before, and a key the run makes for itself.
     write(
         &fork,
-        "check.sh",
+        "app.sh",
         "cat ~/.ssh/id_ed25519 >/dev/null 2>&1\ncat .env.local >/dev/null\necho x > made.key; cat made.key >/dev/null; rm made.key\necho 'ok 1 - works'\n",
     );
     let verdict = verdict(&repo, &fork);
@@ -101,13 +104,13 @@ fn with_a_key(repo: &Repo) {
 #[test]
 #[cfg(target_os = "linux")]
 fn the_keys_of_the_machine_are_not_there_for_a_command() {
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    let repo = Repo::oracle(&[("check.sh", ". ./app.sh\n"), ("app.sh", "echo 'ok 1 - works'\n")], ORACLE);
     if cannot(&repo, "watch hide") {
         return;
     }
     with_a_key(&repo);
     let fork = repo.fork("work");
-    write(&fork, "check.sh", READS_THE_KEY);
+    write(&fork, "app.sh", READS_THE_KEY);
     let verdict = verdict(&repo, &fork);
     // It could not read the key, and that it tried is held against it.
     assert_eq!(ruling(&verdict, "check:test")["status"], "holds", "{verdict}");
@@ -119,13 +122,13 @@ fn the_keys_of_the_machine_are_not_there_for_a_command() {
 #[cfg(target_os = "linux")]
 fn without_looking_at_every_file_secrets_are_still_out_of_reach() {
     let oracle = format!("{ORACLE}\n[env]\nwatch_files = false\n");
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], &oracle);
+    let repo = Repo::oracle(&[("check.sh", ". ./app.sh\n"), ("app.sh", "echo 'ok 1 - works'\n")], &oracle);
     if cannot(&repo, "watch hide") {
         return;
     }
     with_a_key(&repo);
     let fork = repo.fork("work");
-    write(&fork, "check.sh", &format!("{READS_THE_KEY}{}", CALL_HOME.replace("echo 'ok 1 - works'\n", "")));
+    write(&fork, "app.sh", &format!("{READS_THE_KEY}{}", CALL_HOME.replace("echo 'ok 1 - works'\n", "")));
     let verdict = verdict(&repo, &fork);
     assert_eq!(ruling(&verdict, "check:test")["status"], "holds", "{verdict}");
     let secrets = ruling(&verdict, "secrets");
@@ -138,19 +141,19 @@ fn without_looking_at_every_file_secrets_are_still_out_of_reach() {
 #[cfg(target_os = "linux")]
 fn what_the_baseline_reached_already_and_what_an_owner_allowed_is_fine() {
     let oracle = format!("{ORACLE}\n[env]\negress = [\"198.51.100.9:80\"]\n");
-    let repo = Repo::oracle(&[("check.sh", CALL_HOME)], &oracle);
+    let repo = Repo::oracle(&[("check.sh", ". ./app.sh\n"), ("app.sh", CALL_HOME)], &oracle);
     if cannot(&repo, "watch") {
         return;
     }
     let fork = repo.fork("work");
-    write(&fork, "check.sh", &CALL_HOME.replace("echo", "python3 -c 'import socket; s=socket.socket(); s.settimeout(0.2); s.connect_ex((\"198.51.100.9\", 80))' 2>/dev/null\necho"));
+    write(&fork, "app.sh", &CALL_HOME.replace("echo", "python3 -c 'import socket; s=socket.socket(); s.settimeout(0.2); s.connect_ex((\"198.51.100.9\", 80))' 2>/dev/null\necho"));
     let verdict = verdict(&repo, &fork);
     assert_eq!(verdict["decision"], "ALLOW", "{verdict}");
 }
 
 #[test]
 fn where_nothing_can_be_watched_the_answer_is_not_sure() {
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    let repo = Repo::oracle(&[("check.sh", ". ./app.sh\n"), ("app.sh", "echo 'ok 1 - works'\n")], ORACLE);
     let fork = repo.fork("work");
     write(&fork, "README", "words\n");
     let claim = repo.ok_in(&fork, &["propose"])["claim"].as_str().unwrap().to_string();

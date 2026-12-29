@@ -134,6 +134,17 @@ impl Git {
         out.status.success().then_some(out.stdout)
     }
 
+    /// Whether a tree has anything at this path, a file or a directory.
+    pub fn has(&self, tree: &str, path: &str) -> bool {
+        self.command()
+            .args(["cat-file", "-e", &format!("{tree}:{path}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
     /// Paths that differ between two trees, each with `A`, `M` or `D`. A rename is a `D` and an `A`.
     pub fn changed(&self, from: &str, to: &str) -> Result<Vec<(char, String)>> {
         let out = self.run(["diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to])?;

@@ -48,9 +48,10 @@ $ temsel check            # in the fork, as often as you like
 - `on_baseline: "fails"` means the failure is not yours.
 - `repro` is the shortest command that shows the failure again.
   `temsel log EVIDENCE` prints everything the run printed.
-- `notes` says what the verifier will hold against the change as it is:
-  sealed files you changed, forbidden paths, paths your intent does not name.
-  Repair those before you propose.
+- `notes` says what the verifier will hold against the change as it is, by
+  `code`: `forbidden`, `sealed`, `new-tests`, `harness`, `outside-intent`,
+  each with its paths. Repair those before you propose, or expect a person to
+  be asked.
 - `radius.class` is `small` or `large`. A large change waits for a person.
 - Exit code: 0 when everything passes, 1 otherwise.
 
@@ -93,8 +94,9 @@ Codes you may see, and what to do:
 | `fails` | a test of the baseline's exam fails on your change | repair the code, not the test |
 | `fails-with-its-own-tests` | it fails even with your version of the tests | repair the code |
 | `oracle-changed` | you changed a sealed file | take it back, or say why an owner should approve it |
+| `oracle-extended` | you added files where the exam is kept (new tests) | nothing: an owner reads them and approves. The exam was run without them, so they cannot make it pass |
 | `tests-removed`, `tests-skipped`, `tests-weakened` | the exam got weaker | put them back |
-| `harness-changed` | you changed how every test runs | take it back unless that is the task |
+| `harness-changed` | you changed a file that can change how the tests run | take it back unless that is the task |
 | `forbidden` | a path nobody may touch | take it back |
 | `outside-intent` | a path your intent does not name | take it back, or ask for a wider intent |
 | `changed` (contract) | a public interface differs | keep it as it was, or ask for an intent with `--may-change` |
@@ -113,4 +115,7 @@ verdict) it goes in with them, in one `temsel merge`.
   author does not count, and Temsel refuses to make one.
 - Do not edit `temsel.toml` or sealed files to get through. It does not work,
   and it turns an `ALLOW` into a `REVIEW`.
+- You may add tests. They do not count for your own change: the exam runs
+  without them, then once more with them, and an owner reads them before they
+  become part of the exam.
 - Do not write to `.git/temsel` by hand.

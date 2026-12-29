@@ -17,6 +17,10 @@ An agent that runs as the same user as the verifier can. So:
 - For anything else, run the verifier as another user or on another machine,
   and give authors only their own key.
 
+The same holds for the store. Whoever can write to `.git/temsel` can put
+things beside what the baseline built, where the verifier's runs will find
+them. In a hostile setting authors must not be able to write there.
+
 There is no service that does this for you yet.
 
 ## What "nothing refuted" means
@@ -26,6 +30,14 @@ that the oracle names did not differ from the baseline's, the change is small,
 and nothing that tried to refute it could. It does not say the change is
 right. An oracle with weak tests lets weak changes in; Temsel makes sure the
 author cannot weaken it further, and shows when it tries.
+
+The exam runs the author's code, in the author's tree. Temsel takes the
+sealed places from the baseline, sets new files there aside, and asks a person
+whenever a file changes that test tools read on their own or that a check's
+command names. It cannot know every way a tree can bend the tools that run in
+it. Code that behaves differently when it notices it is being tested is not
+seen by any exam; a falsifier that tests in another way, and a person who
+reads the exam, are the answers to that.
 
 Tests that live inside source files (Rust's `#[cfg(test)]` modules, doctests)
 are outside the sealed paths unless you seal those files, which would stop
