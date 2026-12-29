@@ -71,8 +71,9 @@ A service needs a token, which the program sends as `Authorization: Bearer`. Onl
 person who runs the service can make one, so ask for it. Do not print it or put it
 into a file of the repository. It can ask only about changes handed in with it.
 
-The name after `--agent` is what you say yourself and is
-not checked. Use the same one each time, and one that no other agent uses.
+If you were told that a token is for one agent, `--agent` must be the name that it
+was made for. Otherwise the name is only what you say yourself, and is not checked.
+Use the same one each time, and one that no other agent uses.
 
 ## Act on the answer
 
