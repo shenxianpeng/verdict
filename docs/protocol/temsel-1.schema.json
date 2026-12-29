@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/shenxianpeng/verdict/blob/main/docs/protocol/temsel-1.schema.json",
+  "$id": "https://github.com/temsel/temsel/blob/main/docs/protocol/temsel-1.schema.json",
   "title": "temsel/1",
   "description": "What Temsel answers to an agent, from the command line and over MCP. See README.md.",
   "type": "object",
