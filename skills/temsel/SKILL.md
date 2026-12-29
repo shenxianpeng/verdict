@@ -20,10 +20,14 @@ gives fixed answers, not an agent to talk to.
 | `temsel wait c-42` | `wait` | The answer to a change that was handed in |
 | `temsel log ID` | `log` | The full log of a check, by the id in an answer |
 
-`submit` only puts a change in a queue inside this clone, which its git worktrees
+`submit` puts a change in a queue inside this clone, which its git worktrees
 share. It is answered while `temsel serve` runs there, which is started by whoever
 looks after the repository. Accepted changes are merged into `refs/temsel/next`,
 not into `main`. If nobody runs `temsel serve`, use `run`.
+
+With a service, `submit`, `wait` and `log` ask it instead, from any clone. It says
+whether the change is good on top of the `main` of now, and merges nothing: after
+`passed`, the change still has to get into `main` in the usual way.
 
 ## Connect
 
@@ -49,10 +53,25 @@ and output. In the form of `.mcp.json`:
 { "mcpServers": { "temsel": { "command": "temsel", "args": ["mcp"] } } }
 ```
 
+**A service.** It is used when both variables are set, on the command line and over
+MCP. Whoever runs it (`temsel hub`) gives you the address and the token:
+
+```console
+$ export TEMSEL_URL=http://127.0.0.1:8787 TEMSEL_TOKEN=temsel_...
+```
+
+It takes what `origin/main` does not have, at most 32 MB.
+
 ## Authentication
 
-None. Temsel runs on this computer with the rights of whoever starts it, and
-needs no key or token. The name after `--agent` is what you say yourself and is
+Without a service, none: Temsel runs on this computer with the rights of whoever
+starts it.
+
+A service needs a token, which the program sends as `Authorization: Bearer`. Only a
+person who runs the service can make one, so ask for it. Do not print it or put it
+into a file of the repository. It can ask only about changes handed in with it.
+
+The name after `--agent` is what you say yourself and is
 not checked. Use the same one each time, and one that no other agent uses.
 
 ## Act on the answer
@@ -67,7 +86,7 @@ Read `next.action` and do that. An action that is not here means `stop`.
 | `repair` | What all changes build on is broken, and you are asked to repair it. Start from `next.ref`, then `next.command` |
 | `wait` | Run `next.command`, not sooner than `after_seconds` |
 | `retry` | The same request again, not sooner than `after_seconds`. The code is not at fault |
-| `leave` | It was broken before your change. Do not fix it here |
+| `leave` | Not yours to solve: it was broken before your change, or a person has to approve it, see `reasons` |
 | `stop` | Do not try again. Tell the person |
 
 Over MCP, `next` has `tool` and `arguments` in place of `command`.
