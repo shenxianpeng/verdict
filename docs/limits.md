@@ -53,6 +53,12 @@ skipped, and lines with assertions that go.
 - Watching sees attempts to connect and to open, not what was sent. A change
   that sends other data to an address the baseline already uses is not seen.
 - A name that is looked up is noted as `dns`, not by name.
+- With `[env] network = false`, the default, a command has a network of its
+  own with nothing in it: that is a wall. With `network = true` only the
+  watching is left, and a program written to get past a watcher (it can change
+  an address between the moment it is read and the moment it is used) can.
+  Connections through sockets of the machine itself (a Docker socket, a
+  proxy's socket file) are not noted as egress.
 - One watcher fits into a tree of processes. A check that itself runs Temsel
   with watching, or another tool that uses seccomp's user notification, cannot
   be watched from outside at the same time.

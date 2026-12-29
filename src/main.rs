@@ -464,9 +464,13 @@ fn first_config(root: &Path, owner: &str) -> String {
     let (run, sealed, probe) = if has("Cargo.toml") {
         ("cargo test", "\"tests\"", "\"rustc --version\"")
     } else if has("go.mod") {
-        ("go test ./...", "\"**/*_test.go\"", "\"go version\"")
+        ("go test ./...", "\"**/*_test.go\", \"**/testdata/**\"", "\"go version\"")
     } else if has("package.json") {
-        ("npm test", "\"test\", \"tests\", \"**/*.test.*\"", "\"node --version\"")
+        (
+            "npm test",
+            "\"test\", \"tests\", \"**/__tests__/**\", \"**/*.test.*\", \"**/*.spec.*\", \"**/__snapshots__/**\"",
+            "\"node --version\"",
+        )
     } else if has("pyproject.toml") || has("setup.py") || has("pytest.ini") || has("tests") {
         ("python3 -m pytest -q -rA", "\"tests\"", "\"python3 --version\"")
     } else {
@@ -487,6 +491,8 @@ fn first_config(root: &Path, owner: &str) -> String {
 
 [oracle]
 # The exam. The verifier takes these files from the baseline, whatever a change did to them.
+# Put here the tests, what they compare against (expected outputs, snapshots,
+# fixtures), and the scripts that the checks below run.
 sealed = [{sealed}]
 # Paths that no agent may touch.
 forbidden = []
