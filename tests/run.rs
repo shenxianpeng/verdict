@@ -1,6 +1,6 @@
 //! What docs/plan-step-1.md says must hold, seen from the command line.
 
-#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#![cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_os = "linux"))]
 
 use serde_json::Value;
 use std::fs;
