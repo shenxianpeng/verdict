@@ -60,6 +60,11 @@ jobs:
           sudo git -C work fetch -q "$URL" "$HEAD"
           chmod 755 "$HOME"
           cargo fetch --locked --manifest-path gate/Cargo.toml
+          # What the change adds to the crates. Only these two files are taken from it:
+          # its .cargo/config.toml could name programs for cargo to start.
+          mkdir -p crates/src && touch crates/src/main.rs crates/src/lib.rs
+          for file in Cargo.toml Cargo.lock; do sudo git -C work show "$HEAD:$file" > "crates/$file"; done
+          (cd crates && cargo fetch --locked) || echo "::warning::The crates of the change cannot be fetched."
           git -C gate fetch -q "$URL" verdict-evidence && git -C gate show FETCH_HEAD:records.jsonl > work.records.jsonl || touch work.records.jsonl
           wc -l < work.records.jsonl > before
       - name: Judge
@@ -73,7 +78,8 @@ jobs:
           say() { printf '%s\n' "$BODY" | tr -d '\r' | sed -n "s/^$1: *//p" | head -1; }
           agent=$(say Agent)
           # As root, until src/sandbox lets others write to /dev/null with >.
-          sudo env "PATH=$PATH" "HOME=$HOME" python3 -u gate/gate/gate.py judge work "$HEAD" --base "$BASE" --topic "$TOPIC" \
+          # The account is no option, as gate.py is from main and could be older than this.
+          sudo env "PATH=$PATH" "HOME=$HOME" "GATE_ACCOUNT=$AUTHOR" python3 -u gate/gate/gate.py judge work "$HEAD" --base "$BASE" --topic "$TOPIC" \
             --agent "${agent:-$AUTHOR}" --model "$(say Model)" --intent "$(say Intent)" | tee answer || true
           test -s answer
           tail -n "+$(($(cat before) + 1))" work.records.jsonl > record.jsonl

@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 
 import rules
 
@@ -354,23 +355,25 @@ def judge(options):
     records, topic = work.read(), options.topic or options.head
     change = work.commit(options.head)
     source = {"agent": options.agent, "model": options.model, "intent": options.intent, "verified": False}
-    who = {"agent": options.agent, "topic": topic, "commit": change, "source": source}
-    before = rules.stopped_before(records, options.agent, topic)
+    account = options.account or options.agent
+    who = {"agent": options.agent, "account": account, "topic": topic, "commit": change, "source": source}
+    before = rules.stopped_before(records, topic)
     if before:
         return {"kind": "verdict", "time": int(started), **who, "result": "stopped", "stopped": before, "counts": False, "next": {"action": "stop"}, "seen": {}, "checks": []}
     judge = Judge(work, options.base)
     judge.level = rules.PERSON
     try:
         result, merged = judge.judge(change, options.exempt)
-    except (RuntimeError, subprocess.TimeoutExpired) as error:
-        judge.note("gate", "unknown", started, [problem("", str(error)[-400:], coarse=True)])
+    except Exception as error:  # whatever went wrong here, it says nothing about the change
+        traceback.print_exc()
+        judge.note("gate", "unknown", started, [problem("", f"{type(error).__name__}: {str(error)[-300:]}", coarse=True)])
         result, merged = "unknown", None
     approval = None
     if result == "needs_approval" and options.approved_by and work.commit(options.approved) == change:
         result, approval = "accepted", {"by": options.approved_by, "commit": change, "time": int(started)}
     problems = [p for check in judge.checks if check["result"] == "refused" for p in check["problems"]]
     counts = result in ("refused", "accepted", "needs_approval")
-    seen, stopped = rules.count(records, options.agent, topic, problems, started) if counts else ({}, None)
+    seen, stopped = rules.count(records, account, topic, problems, started) if counts else ({}, None)
     for p in problems:
         p["seen"] = seen[p["fingerprint"]]["seen"] if p["fingerprint"] in seen else 0
     action = ACTION["stopped" if stopped else result]
@@ -446,6 +449,7 @@ def main():
     one.add_argument("head")
     one.add_argument("--base", default="main")
     one.add_argument("--agent", required=True)
+    one.add_argument("--account", default=os.environ.get("GATE_ACCOUNT"), help="who GitHub says it is; the errors in a day are counted for it")
     one.add_argument("--topic")
     one.add_argument("--model")
     one.add_argument("--intent")
@@ -460,7 +464,7 @@ def main():
     two.add_argument("--blame")
     three = commands.add_parser("release")
     three.add_argument("records")
-    three.add_argument("--agent", required=True)
+    three.add_argument("--account", required=True)
     three.add_argument("--topic", required=True)
     three.add_argument("--by", required=True)
     commands.add_parser("report").add_argument("records")
@@ -470,7 +474,7 @@ def main():
         return 0
     if options.command == "release":
         with open(options.records, "a") as file:
-            file.write(json.dumps({"kind": "release", "time": int(time.time()), "agent": options.agent, "topic": options.topic, "by": options.by}) + "\n")
+            file.write(json.dumps({"kind": "release", "time": int(time.time()), "account": options.account, "topic": options.topic, "by": options.by}) + "\n")
         return 0
     if options.command == "after" and options.ref in ("main", "refs/heads/main"):
         parser.error("main of WORK is the gate's own mark for the base; name another ref")

@@ -47,8 +47,11 @@ Forks: their code is not run, and never merged by the gate.
 
 ## The same error again
 
-An agent that gets the same error on the same branch three times in a row, or
-five times in a day on any branch, is stopped until a person releases it. Only
+An agent that gets the same error on the same branch three times in a row is
+stopped until a person releases it. So is one that gets it five times in a day on
+any branch of the same GitHub account. The name in `Agent:` plays no part, as
+with a new one the count would start again. Agents that share an account share
+the count of the day too. Only
 failures that the change caused count. Fewer places with that error than last
 time is progress, and starts again from one.
 
@@ -95,8 +98,8 @@ number of merges and the limit at 95% confidence are always given with it.
   This is what the dry run let through.
 - Code made simpler without a test for it is refused, though nothing is wrong.
 - A reused result is marked, but the engine does not say yet which run it is from.
-- The crates of a changed `Cargo.lock` are not fetched, so such a change ends as
-  refused for want of them, and not as waiting for a person.
+- An agent with a new branch each time, and a second GitHub account, starts to
+  count again. So does one that moves the error to another file.
 - Fingerprints are not yet those of the JSON protocol.
 - Not built yet: merging itself, telling of a push past the gate, and the
   weekly count of planted errors.
