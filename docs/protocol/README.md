@@ -91,8 +91,19 @@ topic. When to stop is a rule of the gate, not of the protocol.
 ```
 
 Only `agent` is required. The agent says all three of itself. They are kept as
-evidence and marked as such, and change no answer. `intent` is not shown to
+evidence, and change no answer. `intent` is not shown to
 other agents, because it is free text and could be meant to steer them.
+
+Answers of [the service](../hub.md) about a change also say who handed it in:
+
+```json
+"submitter": { "token": "claude-7", "agent": "claude-7", "verified": true }
+```
+
+`token` is the name of the token, which the service checked. `verified` is true when
+that token is for this agent alone, so that no other agent could use the name without
+having the token. When it is false, or `submitter` is not there, the name is only
+what the agent says. Neither makes a change any better: every check is the same.
 
 ## What is data and what is not
 

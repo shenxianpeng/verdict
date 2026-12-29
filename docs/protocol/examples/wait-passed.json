@@ -1,0 +1,14 @@
+{
+  "protocol": "temsel/1",
+  "result": "passed",
+  "retryable": false,
+  "next": {
+    "action": "done"
+  },
+  "change": "c-42",
+  "submitter": {
+    "token": "claude-7",
+    "agent": "claude-7",
+    "verified": true
+  }
+}

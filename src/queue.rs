@@ -76,6 +76,20 @@ pub struct Incident {
     asked: f64,
 }
 
+/// Who may hand in changes to the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub name: String,
+    /// How many changes may wait for it.
+    pub most: usize,
+    /// It is for one agent, which has the name of the token.
+    pub one_agent: bool,
+}
+
+fn token(row: &Row) -> rusqlite::Result<Token> {
+    Ok(Token { name: row.get(0)?, most: row.get::<_, i64>(1)? as usize, one_agent: row.get(2)? })
+}
+
 /// What an agent says of its change. Kept, and never used to decide.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Claims {
@@ -125,26 +139,34 @@ impl Queue {
         if db.prepare("SELECT key FROM changes").is_err() {
             db.execute_batch("ALTER TABLE changes ADD COLUMN key TEXT")?;
         }
+        if db.prepare("SELECT verified FROM changes").is_err() {
+            db.execute_batch("ALTER TABLE changes ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")?;
+        }
         db.execute_batch(
             "CREATE UNIQUE INDEX IF NOT EXISTS keys ON changes (agent, key) WHERE key IS NOT NULL;
              CREATE TABLE IF NOT EXISTS seen (agent TEXT PRIMARY KEY, at REAL NOT NULL);
              CREATE TABLE IF NOT EXISTS tokens (name TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, most INTEGER NOT NULL, added REAL NOT NULL);",
         )?;
+        if db.prepare("SELECT one_agent FROM tokens").is_err() {
+            db.execute_batch("ALTER TABLE tokens ADD COLUMN one_agent INTEGER NOT NULL DEFAULT 0")?;
+        }
         Ok(Queue(db))
     }
 
     pub fn submit(&mut self, agent: &str, topic: &str, commit: &str, repairs: Option<i64>, claims: &Claims) -> Result<Submitted> {
-        self.submit_once(None, None, agent, topic, commit, repairs, claims)
+        self.submit_once(None, None, agent, false, topic, commit, repairs, claims)
     }
 
     /// With a `key`, a request that comes again gives the change it made the first
     /// time. `most` limits all agents whose names begin like this one, up to `/`.
+    /// `verified` says that a token proved which agent it is. It is only kept.
     #[allow(clippy::too_many_arguments)]
     pub fn submit_once(
         &mut self,
         key: Option<&str>,
         most: Option<usize>,
         agent: &str,
+        verified: bool,
         topic: &str,
         commit: &str,
         repairs: Option<i64>,
@@ -188,8 +210,8 @@ impl Queue {
             return Ok(Submitted::TooMany { open, seconds });
         }
         db.execute(
-            "INSERT INTO changes (agent, topic, commit_id, repairs, submitted, claims, key) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![agent, topic, commit, repairs, now(), serde_json::to_string(claims)?, key],
+            "INSERT INTO changes (agent, topic, commit_id, repairs, submitted, claims, key, verified) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![agent, topic, commit, repairs, now(), serde_json::to_string(claims)?, key, verified],
         )?;
         let id = db.last_insert_rowid();
         let (ahead, seconds) = ahead(id)?;
@@ -232,6 +254,12 @@ impl Queue {
             self.0.prepare_cached("SELECT agent, reply FROM changes WHERE id = ?1")?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let Some((agent, reply)) = row else { return Ok(None) };
         Ok(Some((agent, reply.map(|text| serde_json::from_str(&text)).transpose()?)))
+    }
+
+    /// The agent that handed in a change, and whether its token proved that.
+    pub fn submitter(&self, id: i64) -> Result<Option<(String, bool)>> {
+        let mut one = self.0.prepare_cached("SELECT agent, verified FROM changes WHERE id = ?1")?;
+        Ok(one.query_row([id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
     }
 
     /// Does nothing if the change was replaced meanwhile.
@@ -358,8 +386,11 @@ impl Queue {
     }
 
     /// False if there is one of this name.
-    pub fn add_token(&self, name: &str, hash: &str, most: usize) -> Result<bool> {
-        Ok(self.0.execute("INSERT OR IGNORE INTO tokens VALUES (?1, ?2, ?3, ?4)", params![name, hash, most as i64, now()])? == 1)
+    pub fn add_token(&self, hash: &str, token: &Token) -> Result<bool> {
+        Ok(self.0.execute(
+            "INSERT OR IGNORE INTO tokens (name, hash, most, added, one_agent) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![token.name, hash, token.most as i64, now(), token.one_agent],
+        )? == 1)
     }
 
     /// False if there was none.
@@ -367,15 +398,14 @@ impl Queue {
         Ok(self.0.execute("DELETE FROM tokens WHERE name = ?1", [name])? == 1)
     }
 
-    /// The names, and how many changes may wait for each.
-    pub fn tokens(&self) -> Result<Vec<(String, usize)>> {
-        let mut all = self.0.prepare("SELECT name, most FROM tokens ORDER BY name")?;
-        Ok(all.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)))?.collect::<Result<_, _>>()?)
+    pub fn tokens(&self) -> Result<Vec<Token>> {
+        let mut all = self.0.prepare("SELECT name, most, one_agent FROM tokens ORDER BY name")?;
+        Ok(all.query_map([], token)?.collect::<Result<_, _>>()?)
     }
 
-    pub fn token(&self, hash: &str) -> Result<Option<(String, usize)>> {
-        let mut one = self.0.prepare_cached("SELECT name, most FROM tokens WHERE hash = ?1")?;
-        Ok(one.query_row([hash], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize))).optional()?)
+    pub fn token(&self, hash: &str) -> Result<Option<Token>> {
+        let mut one = self.0.prepare_cached("SELECT name, most, one_agent FROM tokens WHERE hash = ?1")?;
+        Ok(one.query_row([hash], token).optional()?)
     }
 
     /// Asks the next agent in line if the first one took too long.
@@ -427,7 +457,7 @@ mod tests {
     #[test]
     fn a_request_that_comes_again_makes_no_second_change() {
         let (_dir, mut q) = queue();
-        let mut ask = |key: &str, agent: &str, topic: &str| q.submit_once(Some(key), Some(2), agent, topic, "x", None, &Claims::default()).unwrap();
+        let mut ask = |key: &str, agent: &str, topic: &str| q.submit_once(Some(key), Some(2), agent, false, topic, "x", None, &Claims::default()).unwrap();
         let first = id(ask("k", "lab/a", "1"));
         assert_eq!(id(ask("k", "lab/a", "1")), first);
         // The same key of someone else is another one.
@@ -436,14 +466,14 @@ mod tests {
         // A name that only begins like the token counts for itself.
         assert_ne!(id(ask("k", "lab2/a", "1")), first);
         q.finish(first, &Reply::new(End::Passed)).unwrap();
-        let again = q.submit_once(Some("k"), Some(2), "lab/a", "1", "x", None, &Claims::default()).unwrap();
+        let again = q.submit_once(Some("k"), Some(2), "lab/a", false, "1", "x", None, &Claims::default()).unwrap();
         assert_eq!((id(again), q.waiting().unwrap()), (first, 2));
     }
 
     #[test]
     fn a_token_has_few_places_for_repairs() {
         let (_dir, mut q) = queue();
-        let mut ask = |topic: &str, repairs| q.submit_once(None, Some(1), "lab/a", topic, "x", repairs, &Claims::default()).unwrap();
+        let mut ask = |topic: &str, repairs| q.submit_once(None, Some(1), "lab/a", false, topic, "x", repairs, &Claims::default()).unwrap();
         id(ask("1", None));
         // Other changes that wait do not keep a repair out.
         let repairs: Vec<_> = ["1", "2", "3"].iter().map(|topic| id(ask(topic, Some(1)))).collect();
@@ -490,9 +520,11 @@ mod tests {
     #[test]
     fn an_older_queue_can_still_be_read() {
         let (dir, q) = queue();
-        q.0.execute_batch("ALTER TABLE changes DROP COLUMN claims; INSERT INTO changes (agent, topic, commit_id, submitted, reply) VALUES ('a', 't', 'x', 0, '{\"end\":\"conflict\",\"findings\":[]}')").unwrap();
+        q.0.execute_batch("ALTER TABLE changes DROP COLUMN claims; ALTER TABLE changes DROP COLUMN verified; ALTER TABLE tokens DROP COLUMN one_agent; INSERT INTO tokens VALUES ('lab', 'h', 30, 0); INSERT INTO changes (agent, topic, commit_id, submitted, reply) VALUES ('a', 't', 'x', 0, '{\"end\":\"conflict\",\"findings\":[]}')").unwrap();
         let mut q = Queue::open(&dir.path().join("q.db")).unwrap();
         assert_eq!(q.reply(1).unwrap().unwrap().1.unwrap().end, End::Conflict);
+        assert_eq!(q.submitter(1).unwrap(), Some(("a".into(), false)));
+        assert_eq!(q.token("h").unwrap(), Some(Token { name: "lab".into(), most: 30, one_agent: false }));
         let claims = Claims { model: Some("m".into()), intent: None };
         let id = id(q.submit("a", "t", "x", None, &claims).unwrap());
         let kept: String = q.0.query_row("SELECT claims FROM changes WHERE id = ?1", [id], |row| row.get(0)).unwrap();

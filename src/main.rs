@@ -137,6 +137,9 @@ enum TokenAction {
         /// How many changes may wait for it, of all its agents
         #[arg(long, default_value_t = 30)]
         most: usize,
+        /// For one agent, called NAME: the service takes no other name with it
+        #[arg(long)]
+        one_agent: bool,
     },
     Remove {
         name: String,
@@ -342,13 +345,17 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
         Action::Token(what) => {
             let queue = queue_of(&repo)?;
             match what {
-                TokenAction::Add { name, most } => println!("{}", hub::add_token(&queue, &name, most)?),
+                TokenAction::Add { name, most, one_agent } => println!("{}", hub::add_token(&queue, &name, most, one_agent)?),
                 TokenAction::Remove { name } => {
                     if !queue.remove_token(&name)? {
                         bail!("no token {name}");
                     }
                 }
-                TokenAction::List => queue.tokens()?.iter().for_each(|(name, most)| println!("{name}: up to {most} changes")),
+                TokenAction::List => {
+                    for token in queue.tokens()? {
+                        println!("{}: up to {} changes{}", token.name, token.most, if token.one_agent { ", one agent" } else { "" });
+                    }
+                }
             }
             Ok(0)
         }
