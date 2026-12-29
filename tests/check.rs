@@ -5,6 +5,10 @@ use common::*;
 fn the_same_question_is_answered_once_whoever_asks() {
     let repo = Repo::calc();
     let (one, two) = (repo.fork("one"), repo.fork("two"));
+    // The baseline was asked when it became the baseline; a fork of it has the same code.
+    assert_eq!(repo.ok_in(&one, &["check"])["checks"][0]["reused"], true);
+    write(&one, "README", "words\n");
+    write(&two, "README", "words\n");
     let first = repo.ok_in(&one, &["check"]);
     assert_eq!(first["ok"], true);
     assert_eq!(first["checks"][0]["reused"], false);
@@ -65,6 +69,9 @@ fn a_test_that_passes_when_run_again_is_called_flaky() {
     let oracle = CALC_ORACLE.replace("sh tests/run.sh {}", "sh tests/extra.sh {}").replace("\"sh tests/run.sh\"", "\"sh tests/extra.sh\"");
     let repo = Repo::oracle(&files, &oracle);
     let fork = repo.fork("work");
+    // The first run on the baseline left the mark behind; start as if it never ran.
+    std::fs::remove_file(fork.join(".flake")).unwrap();
+    write(&fork, "README", "words\n");
     let out = repo.temsel_in(&fork, &["check"]);
     assert_eq!(out.json["checks"][0]["status"], "flaky", "{}", out.raw);
     assert_eq!(out.json["checks"][0]["failures"][0]["flaky"], true);

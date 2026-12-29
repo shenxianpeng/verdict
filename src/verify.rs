@@ -1,0 +1,584 @@
+//! The verifier's side. It takes nothing from the author but the tree: it
+//! reads the oracle from the baseline, runs it itself, and looks for a way
+//! in which the claim is false.
+
+use crate::author;
+use crate::config::Config;
+use crate::exam::{Examiner, Found};
+use crate::fork::{self, Fork};
+use crate::git::Git;
+use crate::identity::{self, Identity};
+use crate::object::{self, Body, Claim, Decision, Object, Outcome, Ruling, Status, Verdict, short};
+use crate::scope::{self, Touched};
+use crate::snapshot::{self, Baseline};
+use crate::store::Store;
+use crate::Answer;
+use anyhow::{Result, anyhow, bail};
+use serde_json::json;
+use std::path::Path;
+
+/// The author's claim that the working tree satisfies its intent, with one
+/// claim for each property that will be held against it.
+pub fn propose(store: &Store, dir: &Path, note: &str) -> Result<Answer> {
+    let place = author::place(store, dir)?;
+    let config = Config::of_tree(&store.git, &place.base_tree)?;
+    let signer = Identity::load_or_create(&place.author)?;
+    let tree = Git::at(&place.root).write_working_tree(&store.tmp())?;
+    if tree == place.base_tree {
+        bail!("nothing differs from the baseline");
+    }
+    let (snapshot, _) = snapshot::make(store, &tree, snapshot::environment(store, &config)?)?;
+    let at = object::now();
+    let mut properties = vec!["scope".to_string(), "oracle".to_string()];
+    properties.extend(config.checks.iter().map(|c| format!("check:{}", c.name)));
+    properties.extend(config.contracts.iter().map(|c| format!("contract:{}", c.name)));
+    properties.extend(config.budgets.iter().map(|c| format!("budget:{}", c.name)));
+    properties.extend(["egress".to_string(), "secrets".to_string()]);
+    let mut parts = Vec::new();
+    for property in properties {
+        let part = Claim { snapshot: snapshot.clone(), base: place.base.clone(), intent: place.intent.clone(), property, at, ..Default::default() };
+        parts.push(store.put(&signer.sign(Object::new(Body::Claim(part))))?);
+    }
+    let claim = Claim {
+        snapshot: snapshot.clone(),
+        base: place.base.clone(),
+        intent: place.intent.clone(),
+        property: "satisfies".to_string(),
+        parts,
+        note: note.to_string(),
+        at,
+        ..Default::default()
+    };
+    let id = store.put(&signer.sign(Object::new(Body::Claim(claim))))?;
+    store.file_under("claims", "all", &id)?;
+    Ok(Answer::new(
+        json!({"claim": id, "snapshot": snapshot, "tree": tree, "by": signer.public(), "next": [format!("temsel verify {}", short(&id))]}),
+        format!("{id}\nnow someone else rules on it: temsel verify {}", short(&id)),
+    ))
+}
+
+pub fn claim(store: &Store, id: &str) -> Result<(String, Claim, String)> {
+    let id = store.resolve(id)?;
+    let object = store.get(&id)?;
+    let by = identity::signer(&object).ok_or_else(|| anyhow!("the claim {} is not signed, or its signature is wrong", short(&id)))?;
+    match object.body {
+        Body::Claim(claim) if claim.property == "satisfies" => Ok((id, claim, by)),
+        _ => bail!("{} is not a claim about a whole change", short(&id)),
+    }
+}
+
+/// What one verification works with.
+pub struct Session<'a> {
+    pub store: &'a Store,
+    pub config: &'a Config,
+    pub baseline: &'a Baseline,
+    pub examiner: Examiner<'a>,
+    /// The environment of this machine, as a hash.
+    pub env: String,
+    pub rulings: Vec<Ruling>,
+    pub next: Vec<String>,
+}
+
+impl Session<'_> {
+    pub fn rule(&mut self, property: &str, status: Status, code: &str, detail: impl Into<String>) -> &mut Ruling {
+        self.rulings.push(Ruling { property: property.to_string(), status, code: code.to_string(), detail: detail.into(), failures: Vec::new(), evidence: Vec::new() });
+        self.rulings.last_mut().unwrap()
+    }
+}
+
+/// A fork that only the verifier works in, with the files of `tree`.
+pub fn scratch(store: &Store, baseline: &Baseline, name: &str, tree: &str, verifier: &str) -> Result<Fork> {
+    if fork::list(store).iter().any(|f| f.name == name) {
+        fork::drop(store, name)?;
+    }
+    let fork = fork::create(store, baseline, Some(name), None, None, verifier)?;
+    move_to(&fork, &baseline.tree, tree)?;
+    Ok(fork)
+}
+
+/// Changes the files of a fork from one tree to another, touching only what differs.
+pub fn move_to(fork: &Fork, from: &str, to: &str) -> Result<()> {
+    if from != to {
+        Git::at(&fork.path).run(["read-tree", "-m", "-u", from, to])?;
+    }
+    Ok(())
+}
+
+/// The baseline merged with the change, or the paths that conflict.
+fn landing(store: &Store, baseline: &Baseline, base_tree: &str, tree: &str) -> Result<std::result::Result<String, Vec<String>>> {
+    if base_tree == baseline.tree {
+        return Ok(Ok(tree.to_string()));
+    }
+    let git = &store.git;
+    let origin = git.commit_tree(base_tree, &[], "base")?;
+    let ours = git.commit_tree(&baseline.tree, &[&origin], "baseline")?;
+    let theirs = git.commit_tree(tree, &[&origin], "change")?;
+    let out = git.command().args(["merge-tree", "--write-tree", "--name-only", "--no-messages", &ours, &theirs]).output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let merged = lines.next().unwrap_or("").to_string();
+    match out.status.code() {
+        Some(0) => Ok(Ok(merged)),
+        Some(1) => Ok(Err(lines.filter(|l| !l.is_empty()).map(str::to_string).collect())),
+        _ => bail!("git merge-tree: {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+}
+
+/// A tree like `tree`, with these paths as they are in `from` (or gone, if they
+/// are not there), and these files added.
+fn with_files(store: &Store, tree: &str, from: &str, paths: &[String], add: &std::collections::BTreeMap<String, String>) -> Result<String> {
+    if paths.is_empty() && add.is_empty() {
+        return Ok(tree.to_string());
+    }
+    let index = store.tmp().join(format!("exam-index-{}", std::process::id()));
+    let git = store.git.with_index(&index);
+    let result = (|| {
+        git.run(["read-tree", tree])?;
+        for path in paths {
+            let entry = store.git.run(["ls-tree", from, "--", path])?;
+            match entry.split_once('\t') {
+                Some((meta, _)) => {
+                    let mut meta = meta.split(' ');
+                    let (mode, _, blob) = (meta.next().unwrap_or("100644"), meta.next(), meta.next().unwrap_or(""));
+                    git.run(["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{path}")])?;
+                }
+                None => {
+                    git.run(["update-index", "--force-remove", "--", path])?;
+                }
+            }
+        }
+        for (path, blob) in add {
+            git.run(["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")])?;
+        }
+        git.run(["write-tree"])
+    })();
+    let _ = std::fs::remove_file(&index);
+    result
+}
+
+/// Files that change how every test runs. A new one can empty an exam without touching it.
+const HARNESS: [&str; 12] = [
+    "conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "jest.config", "vitest.config", ".mocharc", "karma.conf", "build.rs", "sitecustomize.py", "jest.setup", "testmain",
+];
+
+/// Lines a change added that switch a test off, and how many asserting lines it
+/// removed from files that look like tests. Hints, not proof.
+fn weakening(git: &Git, base: &str, tree: &str) -> Result<Vec<String>> {
+    const SKIPS: [&str; 14] = [
+        "#[ignore", "@pytest.mark.skip", "pytest.skip(", "@unittest.skip", "t.Skip(", "t.SkipNow(", ".skip(", "xit(", "xdescribe(", "@Disabled", "@Ignore", "it.todo(", "pytest.mark.xfail", "#[cfg(any())]",
+    ];
+    const ASSERTS: [&str; 6] = ["assert", "expect(", "require.", ".should", "t.Error", "t.Fatal"];
+    let diff = git.run(["diff-tree", "-r", "-p", "--unified=0", "--no-renames", base, tree])?;
+    let mut found = Vec::new();
+    let mut file = String::new();
+    let mut line_number = 0u32;
+    let (mut fewer, mut in_test) = (std::collections::BTreeMap::<String, i32>::new(), false);
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            file = path.to_string();
+            let lower = file.to_lowercase();
+            in_test = lower.contains("test") || lower.contains("spec");
+        } else if let Some(rest) = line.strip_prefix("@@ ") {
+            // "@@ -a,b +c,d @@"
+            line_number = rest.split('+').nth(1).and_then(|p| p.split([',', ' ']).next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            let added = &line[1..];
+            if let Some(mark) = SKIPS.iter().find(|mark| added.contains(**mark)) {
+                found.push(format!("{file}:{line_number}: adds {mark}"));
+            }
+            if in_test && ASSERTS.iter().any(|a| added.contains(a)) {
+                *fewer.entry(file.clone()).or_default() -= 1;
+            }
+            line_number += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") && in_test && ASSERTS.iter().any(|a| line.contains(a)) {
+            *fewer.entry(file.clone()).or_default() += 1;
+        }
+    }
+    for (file, fewer) in fewer {
+        // A deleted file is seen as removed tests; here it is about files that stay.
+        if fewer > 0 && git.file(tree, &file).is_some() {
+            found.push(format!("{file}: {fewer} asserting line{} fewer", if fewer == 1 { "" } else { "s" }));
+        }
+    }
+    Ok(found)
+}
+
+/// What the scope and the oracle rulings say, before anything is run.
+fn rule_on_paths(session: &mut Session, touched: &Touched, base: &str, tree: &str) -> Result<()> {
+    if !touched.forbidden.is_empty() {
+        session.rule("scope", Status::Refuted, "forbidden", format!("no change may touch: {}", touched.forbidden.join(", ")));
+        session.next.push(format!("leave these as the baseline has them: {}", touched.forbidden.join(", ")));
+    } else if !touched.outside.is_empty() {
+        session.rule("scope", Status::Unknown, "outside-intent", format!("the intent does not name: {}", touched.outside.join(", ")));
+    } else {
+        session.rule("scope", Status::Holds, "", "");
+    }
+
+    let harness: Vec<String> = touched
+        .changed
+        .iter()
+        .filter(|(_, path)| {
+            let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+            HARNESS.iter().any(|h| name.starts_with(h))
+        })
+        .map(|(_, path)| path.clone())
+        .collect();
+    let hints = weakening(&session.store.git, base, tree)?;
+    if !touched.sealed.is_empty() {
+        session.rule("oracle", Status::Unknown, "oracle-changed", format!("the change modifies or deletes sealed files: {}. They were judged as the baseline has them; an owner must approve the new ones", touched.sealed.join(", ")));
+    }
+    if !harness.is_empty() {
+        session.rule("oracle", Status::Unknown, "harness-changed", format!("these change how every test runs: {}", harness.join(", ")));
+    }
+    if !hints.is_empty() {
+        session.rule("oracle", Status::Unknown, "tests-weakened", hints.join("; "));
+    }
+    Ok(())
+}
+
+/// Runs every check on a tree and rules on each by comparing with the baseline's result.
+fn rule_on_checks(session: &mut Session, fork: &Fork, tree: &str, before: &[Found], own_oracle: bool) -> Result<Vec<Found>> {
+    let mut all = Vec::new();
+    for (check, before) in session.config.checks.iter().zip(before) {
+        let found = session.examiner.check(check, &fork.path, tree, &session.env)?;
+        let property = format!("check:{}", check.name);
+        let (now, was) = (&found.evidence, &before.evidence);
+        let evidence = vec![found.id.clone(), before.id.clone()];
+        let mut mine = Vec::new();
+        let (mut flaky, mut old) = (Vec::new(), Vec::new());
+        for failure in &now.failures {
+            let failed_before = if was.tests.is_empty() { !was.passed } else { was.tests.get(&failure.test) == Some(&Outcome::Fail) };
+            if now.flaky.contains(&failure.test) {
+                flaky.push(failure.test.clone());
+            } else if failed_before {
+                old.push(failure.test.clone());
+            } else {
+                mine.push(failure.clone());
+            }
+        }
+        if !mine.is_empty() || (!now.passed && flaky.is_empty() && old.is_empty()) {
+            let code = if now.exit.is_none() { "timeout" } else if own_oracle { "fails-with-its-own-tests" } else { "fails" };
+            let detail = format!("{} of {} tests fail that pass on the baseline", mine.len(), now.tests.len().max(mine.len()));
+            for failure in mine.iter().take(3) {
+                let place = if failure.file.is_empty() { String::new() } else { format!(" at {}:{}", failure.file, failure.line) };
+                let again = if failure.repro.is_empty() { String::new() } else { format!(" (see it: {})", failure.repro) };
+                session.next.push(format!("repair {}{place}{again}", failure.test));
+            }
+            let ruling = session.rule(&property, Status::Refuted, code, detail);
+            ruling.failures = mine;
+            ruling.evidence = evidence.clone();
+        } else if !old.is_empty() {
+            session.rule(&property, Status::Unknown, "baseline-broken", format!("the baseline fails the same way: {}", old.join(", "))).evidence = evidence.clone();
+        } else if !flaky.is_empty() {
+            session.rule(&property, Status::Unknown, "flaky", format!("failed, and passed when run again: {}", flaky.join(", "))).evidence = evidence.clone();
+        } else {
+            session.rule(&property, Status::Holds, "", format!("{} tests", now.tests.len().max(now.count as usize))).evidence = evidence.clone();
+        }
+
+        // A test that the baseline had and the change has not is a weaker oracle, whatever else is true.
+        if !own_oracle || now.passed {
+            let gone: Vec<&String> = was.tests.iter().filter(|(name, outcome)| **outcome == Outcome::Pass && !now.tests.contains_key(*name)).map(|(name, _)| name).collect();
+            let skipped: Vec<&String> =
+                was.tests.iter().filter(|(name, outcome)| **outcome == Outcome::Pass && now.tests.get(*name) == Some(&Outcome::Skip)).map(|(name, _)| name).collect();
+            let list = |names: &[&String]| names.iter().take(10).map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
+            // Only when the run came to an end: a build that fails lists no tests at all.
+            if !gone.is_empty() && now.passed {
+                session.rule("oracle", Status::Unknown, "tests-removed", format!("{}: {} tests of the baseline no longer run: {}", check.name, gone.len(), list(&gone))).evidence = evidence.clone();
+            }
+            if !skipped.is_empty() {
+                session.rule("oracle", Status::Unknown, "tests-skipped", format!("{}: {} tests are now skipped: {}", check.name, skipped.len(), list(&skipped))).evidence = evidence.clone();
+            }
+            if was.tests.is_empty() && now.tests.is_empty() && now.count < was.count && now.passed {
+                session.rule("oracle", Status::Unknown, "fewer-tests", format!("{}: {} tests passed on the baseline, {} now", check.name, was.count, now.count)).evidence = evidence;
+            }
+        }
+        all.push(found);
+    }
+    Ok(all)
+}
+
+/// The baseline's own answers to the oracle, by a verifier. Asked once for each baseline.
+pub fn baseline_evidence(session: &Session, verifier: &str) -> Result<Vec<Found>> {
+    let mut all = Vec::new();
+    let mut fork: Option<Fork> = None;
+    for check in &session.config.checks {
+        let property = format!("check:{}", check.name);
+        let spec = json!({"run": check.run, "format": check.format});
+        let key = session.examiner.key(&property, &spec, &session.baseline.tree, &session.env, &check.inputs)?;
+        let found = match session.examiner.known(&key) {
+            Some(found) => found,
+            None => {
+                if fork.is_none() {
+                    let name = format!("v-base-{}", short(&session.baseline.tree));
+                    fork = Some(scratch(session.store, session.baseline, &name, &session.baseline.tree, verifier)?);
+                }
+                session.examiner.check(check, &fork.as_ref().unwrap().path, &session.baseline.tree, &session.env)?
+            }
+        };
+        all.push(found);
+    }
+    if let Some(fork) = fork {
+        fork::drop(session.store, &fork.name)?;
+    }
+    Ok(all)
+}
+
+pub fn decide(rulings: &[Ruling]) -> Decision {
+    if rulings.iter().any(|r| r.status == Status::Refuted) {
+        Decision::Block
+    } else if rulings.iter().any(|r| r.status == Status::Unknown) {
+        Decision::Review
+    } else {
+        Decision::Allow
+    }
+}
+
+pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result<Answer> {
+    let (id, claim, author) = claim(store, id)?;
+    let baseline = Baseline::read(store)?;
+    let config = baseline.config(&store.git)?;
+    let verifier = Identity::choose(key, "owner")?;
+    // The line that everything else rests on.
+    if verifier.public() == author {
+        bail!("the author of a claim cannot rule on it: verify with another key");
+    }
+    if !config.trust.verifiers.contains(&verifier.public()) {
+        bail!("the key {} is not a verifier in the baseline's {}", verifier.name, crate::config::FILE);
+    }
+    let about = snapshot::environment(store, &config)?;
+    let env = object::hash(&serde_json::to_vec(&about)?);
+    let examiner = Examiner { store, config: &config, signer: &verifier, trusted: Some(config.trust.verifiers.clone()), fresh };
+    let mut session = Session { store, config: &config, baseline: &baseline, examiner, env, rulings: Vec::new(), next: Vec::new() };
+
+    let (intent, intent_by) = match &claim.intent {
+        Some(intent) => {
+            let (intent, by) = author::intent(store, intent)?;
+            (Some(intent), by)
+        }
+        None => (None, None),
+    };
+    let by_owner = intent_by.as_ref().is_some_and(|by| config.trust.owners.contains(by));
+    let tree = store.snapshot(&claim.snapshot)?.tree;
+    let base_tree = store.snapshot(&claim.base)?.tree;
+
+    // 1. What would land: the change on top of the baseline as it is now.
+    let merged = match landing(store, &baseline, &base_tree, &tree)? {
+        Ok(merged) => merged,
+        Err(paths) => {
+            session.rule("merge", Status::Refuted, "conflict", format!("the baseline moved, and these no longer merge: {}", paths.join(", ")));
+            session.next.push("fork again from the baseline and carry the change over".to_string());
+            let radius = scope::touched(&store.git, &config, intent.as_ref(), &base_tree, &tree)?.radius(&config)?;
+            return finish(store, session, &verifier, &id, tree, radius);
+        }
+    };
+    // The files that say when the work is done count when an owner sealed them.
+    let none = Default::default();
+    let accept = match &intent {
+        Some(intent) if by_owner => &intent.accept,
+        _ => &none,
+    };
+    let land = with_files(store, &merged, &baseline.tree, &[], accept)?;
+    if land == baseline.tree {
+        bail!("nothing differs from the baseline any more");
+    }
+
+    // 2. What it touches.
+    let touched = scope::touched(&store.git, &config, intent.as_ref(), &baseline.tree, &land)?;
+    let radius = touched.radius(&config)?;
+    rule_on_paths(&mut session, &touched, &baseline.tree, &land)?;
+    if config.checks.is_empty() {
+        session.rule("oracle", Status::Unknown, "no-checks", "the oracle has no check, so nothing was tried");
+    }
+    if intent.as_ref().is_some_and(|i| !i.accept.is_empty()) && !by_owner {
+        session.rule("done", Status::Unknown, "exam-not-sealed-by-an-owner", "the intent's own tests were sealed by someone who is not an owner, and do not count");
+    }
+
+    // 3. The sealed oracle, run by the verifier, on the change with the exam as the baseline has it.
+    let exam = with_files(store, &land, &baseline.tree, &touched.sealed, &Default::default())?;
+    let before = baseline_evidence(&session, &verifier.name)?;
+    let name = format!("v-{}", short(&id));
+    let fork = scratch(store, &baseline, &name, &exam, &verifier.name)?;
+    let after = rule_on_checks(&mut session, &fork, &exam, &before, false)?;
+    let mut last = after;
+
+    // 4. With the author's own changes to the exam, if any: that is the tree that would land.
+    if exam != land {
+        move_to(&fork, &exam, &land)?;
+        last = rule_on_checks(&mut session, &fork, &land, &before, true)?;
+        if !touched.sealed.is_empty() {
+            session.next.push(format!("take back the changes to {}, or ask an owner to approve them", touched.sealed.join(", ")));
+        }
+    }
+    let _ = last;
+    if !accept.is_empty() && !session.rulings.iter().any(|r| r.status == Status::Refuted) {
+        session.rule("done", Status::Holds, "", format!("the intent's own tests are in place: {}", accept.keys().cloned().collect::<Vec<_>>().join(", ")));
+    }
+
+    // 5. How much it can break.
+    if radius.class != "small" {
+        session.rule("radius", Status::Unknown, "large", format!("{} files and {} lines; the policy lets in {} and {} without a person", radius.files, radius.lines, config.policy.allow_files, config.policy.allow_lines));
+    }
+    if config.policy.owner_intent && !by_owner {
+        session.rule("intent", Status::Unknown, "not-sealed-by-an-owner", "the policy lets in only changes whose intent an owner sealed");
+    }
+    let answer = finish(store, session, &verifier, &id, land, radius)?;
+    if answer.json["decision"] == "BLOCK" {
+        fork::drop(store, &name)?;
+    }
+    Ok(answer)
+}
+
+fn finish(store: &Store, mut session: Session, verifier: &Identity, claim: &str, tree: String, radius: object::Radius) -> Result<Answer> {
+    let decision = decide(&session.rulings);
+    match decision {
+        Decision::Allow => session.next.push(format!("temsel merge {}", short(claim))),
+        Decision::Review => session.next.push("a person must look: an owner runs `temsel approve`, then `temsel merge`".to_string()),
+        Decision::Block => {}
+    }
+    let verdict = Verdict { claim: claim.to_string(), baseline: session.baseline.snapshot.clone(), tree, decision, radius, rulings: session.rulings, next: session.next, at: object::now() };
+    let id = store.put(&verifier.sign(Object::new(Body::Verdict(verdict.clone()))))?;
+    store.file_under("verdicts", claim, &id)?;
+    let mut value = serde_json::to_value(&verdict)?;
+    value["verdict"] = json!(id);
+    value["by"] = json!(verifier.public());
+    Ok(Answer { json: value, text: text_of(&verdict, &id), code: match decision { Decision::Allow => 0, Decision::Block => 1, Decision::Review => 4 } })
+}
+
+pub fn text_of(verdict: &Verdict, id: &str) -> String {
+    let decision = format!("{:?}", verdict.decision).to_uppercase();
+    let mut text = format!("{decision}  {} files, {} lines: {} radius  (verdict {})\n", verdict.radius.files, verdict.radius.lines, verdict.radius.class, short(id));
+    for ruling in &verdict.rulings {
+        let mark = match ruling.status {
+            Status::Holds => "holds  ",
+            Status::Refuted => "REFUTED",
+            Status::Unknown => "unknown",
+        };
+        text.push_str(&format!("  {mark} {}", ruling.property));
+        if !ruling.code.is_empty() {
+            text.push_str(&format!(" [{}]", ruling.code));
+        }
+        if !ruling.detail.is_empty() {
+            text.push_str(&format!(": {}", ruling.detail));
+        }
+        text.push('\n');
+        for failure in &ruling.failures {
+            text.push_str(&format!("      {}", failure.test));
+            if !failure.file.is_empty() {
+                text.push_str(&format!("  {}:{}", failure.file, failure.line));
+            }
+            text.push('\n');
+            for line in failure.message.lines().take(4) {
+                text.push_str(&format!("        {line}\n"));
+            }
+        }
+    }
+    for next in &verdict.next {
+        text.push_str(&format!("next: {next}\n"));
+    }
+    text
+}
+
+/// The verdict that counts for a claim now: the newest one against the current
+/// baseline, by a verifier the baseline trusts who is not the claim's author.
+pub fn standing(store: &Store, claim_id: &str, author: &str, baseline: &Baseline, config: &Config) -> Result<(String, Verdict)> {
+    for id in store.listed("verdicts", claim_id).into_iter().rev() {
+        let object = store.get(&id)?;
+        let Some(by) = identity::signer(&object) else { continue };
+        if by == author || !config.trust.verifiers.contains(&by) {
+            continue;
+        }
+        if let Body::Verdict(verdict) = object.body {
+            if verdict.claim == claim_id && verdict.baseline == baseline.snapshot {
+                return Ok((id, verdict));
+            }
+        }
+    }
+    bail!("no verdict on {} against the baseline as it is now: temsel verify {}", short(claim_id), short(claim_id))
+}
+
+/// An owner's word that a change which needs a person may go in.
+pub fn approve(store: &Store, id: &str, key: Option<&str>, note: &str) -> Result<Answer> {
+    let (claim_id, claim, author) = claim(store, id)?;
+    let baseline = Baseline::read(store)?;
+    let config = baseline.config(&store.git)?;
+    let owner = Identity::choose(key, "owner")?;
+    if owner.public() == author {
+        bail!("the author of a claim cannot approve it");
+    }
+    if !config.trust.owners.contains(&owner.public()) {
+        bail!("the key {} is not an owner in the baseline's {}", owner.name, crate::config::FILE);
+    }
+    let (verdict_id, verdict) = standing(store, &claim_id, &author, &baseline, &config)?;
+    match verdict.decision {
+        Decision::Allow => bail!("it needs no approval: temsel merge {}", short(&claim_id)),
+        Decision::Block => bail!("a refuted claim cannot be approved; the change must be repaired"),
+        Decision::Review => {}
+    }
+    let approval = Claim { snapshot: claim.snapshot, property: "approved".to_string(), about: Some(verdict_id.clone()), note: note.to_string(), at: object::now(), ..Default::default() };
+    let approval = store.put(&owner.sign(Object::new(Body::Claim(approval))))?;
+    store.file_under("approvals", &verdict_id, &approval)?;
+    Ok(Answer::new(
+        json!({"approved": verdict_id, "claim": claim_id, "approval": approval, "by": owner.public(), "next": [format!("temsel merge {}", short(&claim_id))]}),
+        format!("approved; now: temsel merge {}", short(&claim_id)),
+    ))
+}
+
+/// Whether an owner who is not the author approved a verdict.
+pub fn approved(store: &Store, verdict_id: &str, author: &str, config: &Config) -> Option<String> {
+    store.listed("approvals", verdict_id).into_iter().find(|id| {
+        let Ok(object) = store.get(id) else { return false };
+        let Some(by) = identity::signer(&object) else { return false };
+        let about = matches!(&object.body, Body::Claim(c) if c.property == "approved" && c.about.as_deref() == Some(verdict_id));
+        about && by != author && config.trust.owners.contains(&by)
+    })
+}
+
+/// Makes a commit the baseline, after asking the oracle about it: a baseline is
+/// known to be good, not said to be.
+pub fn establish(store: &Store, rev: &str, owner: &Identity, old: Option<&Baseline>, even_if_broken: bool) -> Result<Answer> {
+    let commit = store.git.run(["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+    let tree = store.git.tree_of(&commit)?;
+    let config = Config::of_tree(&store.git, &tree)?;
+    let about = snapshot::environment(store, &config)?;
+    let env = object::hash(&serde_json::to_vec(&about)?);
+    let (snapshot, _) = snapshot::make(store, &tree, about)?;
+    let candidate = Baseline { snapshot, commit: commit.clone(), tree: tree.clone(), env: env.clone() };
+    let examiner = Examiner { store, config: &config, signer: owner, trusted: Some(config.trust.verifiers.clone()), fresh: false };
+    let session = Session { store, config: &config, baseline: &candidate, examiner, env, rulings: Vec::new(), next: Vec::new() };
+    let found = if fork::has_warm(store, &tree) {
+        baseline_evidence(&session, &owner.name)?
+    } else {
+        // Run where the files are written out, so that what the checks build is there for every fork.
+        let dir = fork::checkout(store, &tree)?;
+        let mut found = Vec::new();
+        for check in &config.checks {
+            match session.examiner.check(check, &dir, &tree, &session.env) {
+                Ok(one) => found.push(one),
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(error);
+                }
+            }
+        }
+        fork::adopt(store, &dir, &tree);
+        found
+    };
+    let failed: Vec<_> = found.iter().filter(|f| !f.evidence.passed).collect();
+    if !failed.is_empty() && !even_if_broken {
+        let mut text = format!("{} is not good: its own oracle fails. Repair it, or pass --even-if-broken.\n", short(&commit));
+        let mut failures = Vec::new();
+        for found in &failed {
+            for failure in &found.evidence.failures {
+                text.push_str(&format!("  {}: {}\n", found.evidence.property, failure.test));
+                failures.push(json!({"property": found.evidence.property, "failure": failure, "evidence": found.id}));
+            }
+        }
+        return Ok(Answer { json: json!({"error": "the oracle fails on this commit", "failures": failures}), text, code: 1 });
+    }
+    let baseline = Baseline::set(store, &commit, old, &format!("set by {}", owner.public()))?;
+    Ok(Answer::new(
+        json!({"snapshot": baseline.snapshot, "commit": baseline.commit, "tree": baseline.tree, "env": baseline.env, "good": failed.is_empty(),
+               "checks": found.iter().map(|f| json!({"property": f.evidence.property, "passed": f.evidence.passed, "ms": f.evidence.ms, "evidence": f.id})).collect::<Vec<_>>()}),
+        format!("baseline {} (commit {}){}", short(&baseline.snapshot), short(&baseline.commit), if failed.is_empty() { "" } else { ", though its oracle fails" }),
+    ))
+}

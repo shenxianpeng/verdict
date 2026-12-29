@@ -97,3 +97,20 @@ fn every_way_to_fork_gives_the_same_files() {
         assert!(!path.join("src").exists());
     }
 }
+
+#[test]
+fn a_commit_whose_own_oracle_fails_is_not_a_baseline() {
+    let repo = Repo::bare(&[("check.sh", "echo 'not ok 1 - works'\nexit 1\n")]);
+    let owner = text(&repo.ok(&["id", "new", "owner"])["key"]).to_string();
+    repo.write("temsel.toml", &format!("[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n[trust]\nowners = [\"{owner}\"]\nverifiers = [\"{owner}\"]\n"));
+    repo.ok(&["init"]);
+    repo.commit("the oracle");
+    let out = repo.temsel(&["baseline", "HEAD"]);
+    assert_eq!(out.code, 1, "{}", out.raw);
+    assert_eq!(out.json["failures"][0]["failure"]["test"], "works");
+    assert_ne!(repo.temsel(&["baseline"]).code, 0, "there is still none");
+
+    repo.write("check.sh", "echo 'ok 1 - works'\n");
+    repo.commit("repaired");
+    assert_eq!(repo.ok(&["baseline", "HEAD"])["good"], true);
+}

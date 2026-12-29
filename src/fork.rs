@@ -43,23 +43,38 @@ pub fn warm(store: &Store, tree: &str) -> Result<PathBuf> {
     if dir.is_dir() {
         return Ok(dir);
     }
+    let making = checkout(store, tree)?;
+    adopt(store, &making, tree);
+    Ok(dir)
+}
+
+pub fn has_warm(store: &Store, tree: &str) -> bool {
+    warm_dir(store, tree).is_dir()
+}
+
+/// The files of a tree, written out to a new directory that nobody else knows of yet.
+pub fn checkout(store: &Store, tree: &str) -> Result<PathBuf> {
     let making = store.tmp().join(format!("warm-{}-{}", object::short(tree), std::process::id()));
     let _ = fs::remove_dir_all(&making);
     fs::create_dir_all(&making)?;
     let index = store.tmp().join(format!("warm-index-{}", std::process::id()));
     let git = store.git.with_index(&index);
     git.run(["read-tree", tree])?;
-    let mut prefix = making.clone().into_os_string();
-    prefix.push("/");
     let mut argument = std::ffi::OsString::from("--prefix=");
-    argument.push(&prefix);
-    git.run([std::ffi::OsStr::new("checkout-index"), std::ffi::OsStr::new("-a"), &argument])?;
+    argument.push(&making);
+    argument.push("/");
+    let done = git.run([std::ffi::OsStr::new("checkout-index"), std::ffi::OsStr::new("-a"), &argument]);
     let _ = fs::remove_file(&index);
+    done?;
+    Ok(making)
+}
+
+/// Makes a directory the warm directory of a tree, unless there is one.
+pub fn adopt(store: &Store, making: &Path, tree: &str) {
     // Another process may have made it meanwhile; then that one is as good.
-    if fs::rename(&making, &dir).is_err() {
-        let _ = fs::remove_dir_all(&making);
+    if fs::rename(making, warm_dir(store, tree)).is_err() {
+        let _ = fs::remove_dir_all(making);
     }
-    Ok(dir)
 }
 
 /// Makes a fork's directory the warm directory of a tree: what was built there

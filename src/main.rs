@@ -9,12 +9,14 @@ mod exam;
 mod fork;
 mod git;
 mod identity;
+mod merge;
 mod object;
 mod parse;
 mod run;
 mod scope;
 mod snapshot;
 mod store;
+mod verify;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
@@ -58,6 +60,9 @@ enum Command {
         /// The owner's key
         #[arg(long = "as", value_name = "KEY")]
         key: Option<String>,
+        /// Take it although its own oracle fails
+        #[arg(long)]
+        even_if_broken: bool,
     },
     /// Seal what a change is for, before the work starts
     Intent {
@@ -106,6 +111,33 @@ enum Command {
         #[arg(long)]
         fresh: bool,
     },
+    /// Claim that the working tree satisfies its intent
+    Propose {
+        /// A line about the change
+        #[arg(short = 'm', long, default_value = "")]
+        note: String,
+    },
+    /// Rule on a claim, as someone other than its author
+    Verify {
+        /// The claim
+        claim: String,
+        /// The verifier's key
+        #[arg(long = "as", value_name = "KEY")]
+        key: Option<String>,
+        /// Run everything again, even where the answer is known
+        #[arg(long)]
+        fresh: bool,
+    },
+    /// Approve, as an owner, a claim whose verdict is REVIEW
+    Approve {
+        claim: String,
+        #[arg(long = "as", value_name = "KEY")]
+        key: Option<String>,
+        #[arg(short = 'm', long, default_value = "")]
+        note: String,
+    },
+    /// Let a claim in, if a verdict that counts allows it
+    Merge { claim: String },
     /// Print everything a run printed
     Log {
         /// The evidence
@@ -186,7 +218,7 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
                 format!("baseline {} (commit {})", short(&baseline.snapshot), short(&baseline.commit)),
             ))
         }
-        Command::Baseline { rev: Some(rev), key } => {
+        Command::Baseline { rev: Some(rev), key, even_if_broken } => {
             let store = Store::open(dir)?;
             let old = Baseline::read(&store).ok();
             // Whoever owns the baseline now says where it goes; the first time, whoever the new one names.
@@ -198,11 +230,7 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
             if !config::Config::of_tree(&store.git, &tree)?.trust.owners.contains(&owner.public()) {
                 bail!("only an owner moves the baseline by hand, and the key {} is not one in {}", owner.name, config::FILE);
             }
-            let baseline = Baseline::set(&store, &rev, old.as_ref(), &format!("set by {}", owner.public()))?;
-            Ok(Answer::new(
-                json!({"snapshot": baseline.snapshot, "commit": baseline.commit, "tree": baseline.tree, "env": baseline.env}),
-                format!("baseline {} (commit {})", short(&baseline.snapshot), short(&baseline.commit)),
-            ))
+            verify::establish(&store, &rev, &owner, old.as_ref(), even_if_broken)
         }
         Command::Intent { goal, accept, touch, may_change, key } => {
             let store = Store::open(dir)?;
@@ -213,6 +241,10 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
             Ok(Answer::new(value, id))
         }
         Command::Check { names, fresh } => author::check(&Store::open(dir)?, dir, &names, fresh),
+        Command::Propose { note } => verify::propose(&Store::open(dir)?, dir, &note),
+        Command::Verify { claim, key, fresh } => verify::verify(&Store::open(dir)?, &claim, key.as_deref(), fresh),
+        Command::Approve { claim, key, note } => verify::approve(&Store::open(dir)?, &claim, key.as_deref(), &note),
+        Command::Merge { claim } => merge::merge(&Store::open(dir)?, &claim),
         Command::Log { id } => {
             let store = Store::open(dir)?;
             let object::Body::Evidence(evidence) = store.get(&id)?.body else { bail!("{id} is not evidence") };

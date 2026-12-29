@@ -34,7 +34,7 @@ impl Repo {
         repo.write("temsel.toml", &format!("{oracle}\n[trust]\nowners = [\"{owner}\"]\nverifiers = [\"{owner}\"]\n"));
         repo.ok(&["init"]);
         repo.commit("the oracle");
-        repo.ok(&["baseline", "HEAD"]);
+        repo.ok(&["baseline", "HEAD", "--even-if-broken"]);
         repo
     }
 
