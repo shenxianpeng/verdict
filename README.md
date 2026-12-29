@@ -52,6 +52,14 @@ Exit code: 0 passed or flaky, 1 the change's fault, 2 wrong use, 3 unknown,
 Agents can ask for one JSON object instead, with what to do next, on the command
 line (`--protocol 1`) or over MCP (`temsel mcp`): [the protocol](docs/protocol/README.md).
 
+[A skill](skills/temsel/SKILL.md) tells an agent what Temsel can do, how to connect
+and how to act on an answer. It is in the open [Agent Skills](https://agentskills.io)
+format. To have agents find it by themselves, copy `skills/temsel` into the
+repository that Temsel checks:
+
+- `.claude/skills/temsel` for Claude Code;
+- `.agents/skills/temsel` for Codex, GitHub Copilot and others that read that directory.
+
 ## Many agents at once
 
 ```console
