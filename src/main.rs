@@ -153,6 +153,9 @@ enum TokenAction {
         /// How many changes may wait for it, of all its agents
         #[arg(long, default_value_t = 30)]
         most: usize,
+        /// For one agent, called NAME: the service takes no other name with it
+        #[arg(long)]
+        one_agent: bool,
     },
     Remove {
         name: String,
@@ -294,7 +297,7 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
                         println!("c-{id}: queued, {ahead} ahead, {}", soon(seconds));
                         println!("  answer: temsel wait c-{id}");
                     }
-                    if watch { follow(vec![id], LONGEST_WATCH, protocol, |ids, wait| answers(&queue, ids, serve::TIP, wait)) } else { Ok(0) }
+                    if watch { follow(vec![id], LONGEST_WATCH, protocol, |ids, end| here(&queue, ids, end)) } else { Ok(0) }
                 }
                 Submitted::TooMany { open, seconds } => {
                     if !protocol {
@@ -307,7 +310,7 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
         }
         Action::Watch { changes, timeout } => {
             let queue = queue_of(&repo)?;
-            follow(numbers(&changes)?, timeout, protocol, |ids, wait| answers(&queue, ids, serve::TIP, wait))
+            follow(numbers(&changes)?, timeout, protocol, |ids, end| here(&queue, ids, end))
         }
         Action::Wait { change, timeout, json } => {
             let queue = queue_of(&repo)?;
@@ -367,13 +370,17 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
         Action::Token(what) => {
             let queue = queue_of(&repo)?;
             match what {
-                TokenAction::Add { name, most } => println!("{}", hub::add_token(&queue, &name, most)?),
+                TokenAction::Add { name, most, one_agent } => println!("{}", hub::add_token(&queue, &name, most, one_agent)?),
                 TokenAction::Remove { name } => {
                     if !queue.remove_token(&name)? {
                         bail!("no token {name}");
                     }
                 }
-                TokenAction::List => queue.tokens()?.iter().for_each(|(name, most)| println!("{name}: up to {most} changes")),
+                TokenAction::List => {
+                    for token in queue.tokens()? {
+                        println!("{}: up to {} changes{}", token.name, token.most, if token.one_agent { ", one agent" } else { "" });
+                    }
+                }
             }
             Ok(0)
         }
@@ -393,11 +400,11 @@ fn ask(remote: &Remote, repo: &Repo, action: Action, protocol: bool) -> Result<u
             if watch && answer["result"] == "queued" {
                 show(&answer, protocol);
                 let id = number(answer["change"].as_str().unwrap_or_default(), "c-")?;
-                return follow(vec![id], LONGEST_WATCH, protocol, |ids, wait| remote.answers(ids, wait));
+                return follow(vec![id], LONGEST_WATCH, protocol, |ids, end| remote.answers(ids, end));
             }
             answer
         }
-        Action::Watch { changes, timeout } => return follow(numbers(&changes)?, timeout, protocol, |ids, wait| remote.answers(ids, wait)),
+        Action::Watch { changes, timeout } => return follow(numbers(&changes)?, timeout, protocol, |ids, end| remote.answers(ids, end)),
         Action::Wait { json: true, .. } => bail!("--json is not there with TEMSEL_URL; use --protocol 1"),
         Action::Wait { change, timeout, .. } => remote.wait(number(&change, "c-")?, timeout)?,
         // A log of `run` is here, and one of the service is not.
@@ -452,11 +459,11 @@ fn follow(mut ids: Vec<i64>, seconds: u64, protocol: bool, ask: impl Fn(&[i64], 
 
 /// What there is to tell about these changes. Waits for the first of it, until
 /// `end`, and is empty if nothing came.
-fn answers(queue: &Queue, ids: &[i64], onto: &str, end: Instant) -> Result<Vec<Value>> {
+fn answers(queue: &Queue, ids: &[i64], onto: &str, end: Instant) -> Result<Vec<(i64, Message)>> {
     loop {
         let mut found = vec![];
         for id in ids {
-            found.extend(now(queue, *id, onto)?.map(serde_json::to_value).transpose()?);
+            found.extend(now(queue, *id, onto)?.map(|message| (*id, message)));
         }
         let left = end.saturating_duration_since(Instant::now());
         if !found.is_empty() || left.is_zero() {
@@ -464,6 +471,11 @@ fn answers(queue: &Queue, ids: &[i64], onto: &str, end: Instant) -> Result<Vec<V
         }
         std::thread::sleep(Duration::from_millis(500).min(left));
     }
+}
+
+/// The same for a queue in this clone.
+fn here(queue: &Queue, ids: &[i64], end: Instant) -> Result<Vec<Value>> {
+    answers(queue, ids, serve::TIP, end)?.iter().map(|(_, message)| Ok(serde_json::to_value(message)?)).collect()
 }
 
 /// What to tell an agent about its change, if there is something. `onto` is what

@@ -45,6 +45,24 @@
       "type": "string",
       "pattern": "^c-[0-9]+$"
     },
+    "submitter": {
+      "description": "Who handed in the change. Only from the service, and nothing here changes an answer.",
+      "type": "object",
+      "required": ["token", "agent", "verified"],
+      "properties": {
+        "token": {
+          "description": "The name of the token that it came with. The service checked it.",
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "verified": {
+          "description": "True when the token is for this agent alone. False: the agent only says that this is its name.",
+          "type": "boolean"
+        }
+      }
+    },
     "incident": {
       "description": "The broken main that this answer is about.",
       "type": "string",
@@ -298,7 +316,7 @@
       }
     },
     "source": {
-      "description": "Handed in with a change. The agent says it of itself; nothing here is verified, and nothing here changes an answer.",
+      "description": "Handed in with a change. The agent says it of itself; whether `agent` was verified is in `submitter`, and nothing here changes an answer.",
       "type": "object",
       "required": [
         "agent"

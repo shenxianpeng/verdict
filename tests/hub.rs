@@ -236,6 +236,58 @@ fn who_may_ask_for_what() {
 }
 
 #[test]
+fn an_agent_with_a_token_of_its_own_is_verified() {
+    let w = World::new(CONFIG);
+    let token = |name: &str| {
+        let out = w.command("hub").args(["token", "add", name, "--one-agent"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let (alice, bob) = (token("alice"), token("bob"));
+    let list = w.command("hub").args(["token", "list"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&list.stdout), "alice: up to 30 changes, one agent\nbob: up to 30 changes, one agent\nlab: up to 200 changes\n");
+    let ask = |token: &str, arguments: &[&str]| read(&w.remote("one", token).args(["--protocol", "1"]).args(arguments).output().unwrap());
+    let submit = |token: &str, agent: &str, topic: &str| ask(token, &["submit", "--agent", agent, "--topic", topic]);
+
+    // The name of another agent, or a new one for more places, is not taken.
+    w.clone("one");
+    w.write("one/slow", "1");
+    let (code, first) = submit(&alice, "alice", "t");
+    assert_eq!((code, &first["submitter"]), (0, &json!({ "token": "alice", "agent": "alice", "verified": true })));
+    for name in ["alice", "bob-2", "bob/x", "Bob"] {
+        let (code, answer) = submit(&bob, name, "t");
+        assert_eq!((code, &answer["result"], &answer["next"]["action"]), (2, &json!("error"), &json!("stop")));
+        assert!(answer["note"].as_str().unwrap().contains("for the agent bob, not for"), "{answer}");
+    }
+    // Whoever shares a token can say any name, and the answer says so.
+    let (_, claimed) = submit(&w.token, "alice", "t");
+    assert_eq!(claimed["submitter"], json!({ "token": "lab", "agent": "alice", "verified": false }));
+    // The change of the real one was not replaced by any of these.
+    let change = first["change"].as_str().unwrap();
+    let (code, answer) = ask(&alice, &["wait", change, "--timeout", "60"]);
+    assert_eq!((code, &answer["result"], &answer["submitter"]["verified"]), (0, &json!("passed"), &json!(true)), "{answer}");
+    assert_eq!(ask(&bob, &["wait", change]).0, 2);
+
+    // Being known makes nothing easier.
+    w.write("one/a/1", "BAD");
+    let (_, bad) = submit(&alice, "alice", "t");
+    let (code, answer) = ask(&alice, &["wait", bad["change"].as_str().unwrap(), "--timeout", "60"]);
+    assert_eq!((code, &answer["result"]), (1, &json!("refused")), "{answer}");
+    w.write("one/a/1", "fine");
+    w.write("one/temsel.toml", "[check.b]\nrun = \"true\"\n");
+    let (_, rules) = submit(&alice, "alice", "t");
+    let (code, answer) = ask(&alice, &["wait", rules["change"].as_str().unwrap(), "--timeout", "60"]);
+    assert_eq!((code, &answer["result"]), (5, &json!("needs_approval")), "{answer}");
+
+    // What was proved stays so when the token is gone and another one has its name.
+    assert!(w.command("hub").args(["token", "remove", "alice"]).status().unwrap().success());
+    assert_eq!(ask(&alice, &["wait", change]).0, 2);
+    let shared = w.add_token("alice");
+    assert_eq!(ask(&shared, &["wait", change]).1["submitter"]["verified"], json!(true));
+    assert_eq!(submit(&shared, "alice", "new").1["submitter"]["verified"], json!(false));
+}
+
+#[test]
 fn a_clone_can_be_behind_or_ahead_of_the_service() {
     let w = World::new(CONFIG);
     w.clone("behind");
@@ -416,6 +468,7 @@ fn answers_come_without_asking_again() {
     let refused = two.next();
     assert_eq!((&refused["change"], &refused["result"], &refused["next"]["action"]), (&json!(bad), &json!("refused"), &json!("fix")));
     assert_eq!(refused["checks"][0]["problems"][0]["file"], "a/2");
+    assert_eq!(refused["submitter"], json!({ "token": "lab", "agent": "two", "verified": false }));
     assert_eq!(two.end(), 1);
     let mut answers = [both.next(), both.next()].map(|answer| (answer["change"].clone(), answer["result"].clone()));
     answers.sort_by_key(|(change, _)| change.to_string());
