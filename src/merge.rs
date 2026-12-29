@@ -49,7 +49,9 @@ pub fn merge(store: &Store, id: &str) -> Result<Answer> {
     // What the verifier built is where the next forks start.
     let scratch = format!("v-{}", short(&claim_id));
     if let Some(fork) = fork::list(store).into_iter().find(|f| f.name == scratch) {
-        let _ = fork::promote(store, &fork, &new.tree);
+        if crate::watch::can_place() || config.env.movable {
+            let _ = fork::promote(store, &fork, &new.tree);
+        }
         let _ = fork::drop(store, &scratch);
     }
     Ok(Answer::new(

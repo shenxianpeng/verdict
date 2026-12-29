@@ -2,7 +2,7 @@
 //! limit that also ends what it started, and all it printed in one piece.
 
 use crate::config;
-use crate::watch::Watch;
+use crate::watch::{Watch, Wish};
 use anyhow::{Context, Result};
 use std::io::Read;
 use std::path::Path;
@@ -34,8 +34,9 @@ const PASSED: [&str; 9] = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "
 /// At most this much output is kept; the rest is dropped from the middle.
 const MOST_OUTPUT: usize = 8 << 20;
 
-pub fn run(dir: &Path, command: &str, timeout: Duration, env: &config::Env) -> Result<Ran> {
-    run_with(dir, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[])
+/// `at`: the path at which the directory is shown to the command, where the system can do that.
+pub fn run(dir: &Path, at: Option<&Path>, command: &str, timeout: Duration, env: &config::Env) -> Result<Ran> {
+    run_with(dir, at, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[])
 }
 
 /// For a tool that the owners chose, not for code of a change: it is not
@@ -43,10 +44,10 @@ pub fn run(dir: &Path, command: &str, timeout: Duration, env: &config::Env) -> R
 pub fn run_trusted(dir: &Path, command: &str, timeout: Duration, env: &config::Env, more: &[(String, String)]) -> Result<Ran> {
     let mut open = env.clone();
     open.network = true;
-    run_with(dir, command, timeout, &open, false, more)
+    run_with(dir, None, command, timeout, &open, false, more)
 }
 
-fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, watching: bool, more: &[(String, String)]) -> Result<Ran> {
+fn run_with(dir: &Path, at: Option<&Path>, command: &str, timeout: Duration, env: &config::Env, watching: bool, more: &[(String, String)]) -> Result<Ran> {
     let mut process = Command::new("sh");
     process.arg("-c").arg(format!("exec 2>&1\n{command}")).current_dir(dir);
     process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -73,7 +74,9 @@ fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, wat
         use std::os::unix::process::CommandExt;
         process.process_group(0);
     }
-    let mut watch = if watching { Watch::prepare(&mut process, env.network, &env.secret_files, &crate::identity::home()) } else { None };
+    let home = crate::identity::home();
+    let wish = Wish { watch: watching, network: env.network, at: at.map(|at| (dir, at)), secret_files: &env.secret_files, temsel_home: &home };
+    let mut watch = Watch::prepare(&mut process, &wish);
     let start = Instant::now();
     let spawned = process.spawn();
     if let Some(watch) = &mut watch {
@@ -82,7 +85,7 @@ fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, wat
     let mut child = match spawned {
         Ok(child) => child,
         // Where the command cannot be watched it runs unwatched, and the evidence says so.
-        Err(_) if watch.is_some() => return run_with(dir, command, timeout, env, false, more),
+        Err(_) if watch.is_some() => return run_with(dir, at, command, timeout, env, false, more),
         Err(error) => return Err(error).with_context(|| format!("starting {command:?}")),
     };
     let mut pipe = child.stdout.take().unwrap();

@@ -75,8 +75,22 @@ impl Examiner<'_> {
         Ok(Found { id, evidence, reused: false })
     }
 
+    /// Whether what a build leaves behind may come along into forks: only where
+    /// every fork is shown to its commands at one path, or the oracle says that
+    /// what is built here does not mind being moved.
+    pub fn carries(&self) -> bool {
+        crate::watch::can_place() || self.config.env.movable
+    }
+
     pub fn run(&self, dir: &Path, command: &str, timeout: u64) -> Result<Ran> {
-        run::run(dir, command, Duration::from_secs(timeout), &self.config.env)
+        let at = self.store.dir.join("at");
+        let at = if crate::watch::can_place() {
+            std::fs::create_dir_all(&at)?;
+            Some(at.as_path())
+        } else {
+            None
+        };
+        run::run(dir, at, command, Duration::from_secs(timeout), &self.config.env)
     }
 
     /// Runs one check of the oracle in `dir`, which holds the files of `tree`.

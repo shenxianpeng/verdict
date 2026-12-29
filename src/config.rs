@@ -160,6 +160,11 @@ pub struct Env {
     /// Addresses that a change may newly reach, as they are noted: `10.0.0.5:5432`, `dns`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<String>,
+    /// What is built here still works when its directory is moved. Elsewhere
+    /// than on Linux, where every fork is shown to its commands at one path,
+    /// only then does a fork start with what the baseline built.
+    #[serde(default)]
+    pub movable: bool,
     /// Whether commands have a network at all. Without one, an attempt fails and is noted.
     #[serde(default)]
     pub network: bool,

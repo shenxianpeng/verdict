@@ -584,7 +584,9 @@ pub fn establish(store: &Store, rev: &str, owner: &Identity, old: Option<&Baseli
     let candidate = Baseline { snapshot, commit: commit.clone(), tree: tree.clone(), env: env.clone() };
     let examiner = Examiner { store, config: &config, signer: owner, trusted: Some(config.trust.verifiers.clone()), fresh: false };
     let mut session = Session { store, config: &config, baseline: &candidate, examiner, env, rulings: Vec::new(), next: Vec::new(), verifier: owner.name.clone(), base_fork: None, now: Vec::new(), was: Vec::new() };
-    let found = if fork::has_warm(store, &tree) {
+    let found = if fork::has_warm(store, &tree) || !session.examiner.carries() {
+        // Where forks cannot keep what was built, the warm directory holds the tree's files and nothing else.
+        fork::warm(store, &tree)?;
         let found = baseline_evidence(&mut session);
         session.done();
         found?

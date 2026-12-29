@@ -44,12 +44,24 @@ pub fn secret(path: &str, home: &str, more: &crate::config::Globs) -> Option<Str
     None
 }
 
+/// How a command is to be run.
+pub struct Wish<'a> {
+    /// Watch where it connects to and which secrets it opens.
+    pub watch: bool,
+    /// Leave it the network.
+    pub network: bool,
+    /// Show the directory it runs in at this path, the same for every fork.
+    pub at: Option<(&'a Path, &'a Path)>,
+    pub secret_files: &'a [String],
+    pub temsel_home: &'a Path,
+}
+
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 pub struct Watch;
 
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 impl Watch {
-    pub fn prepare(_command: &mut std::process::Command, _network: bool, _secret_files: &[String], _temsel_home: &Path) -> Option<Watch> {
+    pub fn prepare(_command: &mut std::process::Command, _wish: &Wish) -> Option<Watch> {
         None
     }
     pub fn spawned(&mut self) {}
@@ -57,6 +69,15 @@ impl Watch {
         Seen::default()
     }
 }
+
+/// Whether a directory can be shown at another path to the commands run in it.
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+pub fn can_place() -> bool {
+    false
+}
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub use linux::can_place;
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub use linux::Watch;
@@ -109,7 +130,7 @@ mod linux {
     }
 
     pub struct Watch {
-        thread: JoinHandle<Seen>,
+        thread: Option<JoinHandle<Seen>>,
         /// The ends of the pipes that only the command uses.
         theirs: [c_int; 2],
     }
@@ -119,25 +140,51 @@ mod linux {
         (unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } == 0).then_some(ends)
     }
 
-    impl Watch {
-        /// Arranges for the command to be watched from its first call on.
-        /// `None` when that cannot be done here; the command then runs unwatched.
-        pub fn prepare(command: &mut Command, network: bool, secret_files: &[String], temsel_home: &Path) -> Option<Watch> {
-            let told = pipe()?;
-            let go = pipe()?;
-            let mut program = filter();
+    /// Whether this process may give a command its own view of the file system.
+    pub fn can_place() -> bool {
+        static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CAN.get_or_init(|| {
             let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
             let maps = [format!("{uid} {uid} 1\n"), format!("{gid} {gid} 1\n")];
+            let mut probe = Command::new("true");
+            probe.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            unsafe {
+                probe.pre_exec(move || if apart(uid, &maps, libc::CLONE_NEWNS) && private_mounts() { Ok(()) } else { Err(std::io::Error::other("no")) });
+            }
+            probe.status().is_ok_and(|status| status.success())
+        })
+    }
+
+    impl Watch {
+        /// Arranges for the command to be placed and watched from its first call on.
+        /// `None` when nothing needs arranging, or watching cannot be done here.
+        pub fn prepare(command: &mut Command, wish: &super::Wish) -> Option<Watch> {
+            use std::os::unix::ffi::OsStrExt;
+            let place = wish.at.map(|(dir, at)| (std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap(), std::ffi::CString::new(at.as_os_str().as_bytes()).unwrap()));
+            let (network, watch) = (wish.network, wish.watch);
+            let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+            let maps = [format!("{uid} {uid} 1\n"), format!("{gid} {gid} 1\n")];
+            let (told, go) = if watch { (pipe()?, pipe()?) } else { ([-1, -1], [-1, -1]) };
+            let mut program = filter();
             let (told_write, go_read) = (told[1], go[0]);
             // Between fork and exec: only system calls, and nothing that allocates.
             unsafe {
                 command.pre_exec(move || {
-                    let mut alone = 0i32;
-                    if !network {
-                        alone = own_network(uid, &maps) as i32;
+                    if let Some((dir, at)) = &place {
+                        // Without the stable path, what was built elsewhere would be used at the wrong place.
+                        if !apart(uid, &maps, libc::CLONE_NEWNS) || !private_mounts() || !show_at(dir, at) {
+                            return Err(std::io::Error::other("the directory cannot be shown at its stable path"));
+                        }
+                    }
+                    // A network of its own, if it can be had; if not, attempts are still noted.
+                    if !network && apart(uid, &maps, libc::CLONE_NEWNET) {
+                        loopback_up();
+                    }
+                    if !watch {
+                        return Ok(());
                     }
                     let listener = install(&mut program);
-                    let message = [libc::getpid(), listener, alone];
+                    let message = [libc::getpid(), listener, 0];
                     libc::write(told_write, message.as_ptr().cast(), 12);
                     let mut answer = [0u8; 1];
                     let got = libc::read(go_read, answer.as_mut_ptr().cast(), 1);
@@ -147,10 +194,13 @@ mod linux {
                     Ok(())
                 });
             }
+            if !watch {
+                return None;
+            }
             let home = std::env::var("HOME").unwrap_or_default().trim_end_matches('/').to_string();
-            let mut patterns = secret_files.to_vec();
+            let mut patterns = wish.secret_files.to_vec();
             // The verifier's own keys, wherever they are kept.
-            patterns.push(format!("{}/keys", temsel_home.to_string_lossy().trim_start_matches('/')));
+            patterns.push(format!("{}/keys", wish.temsel_home.to_string_lossy().trim_start_matches('/')));
             let more = Globs::new(&patterns).ok()?;
             let (told_read, go_write) = (told[0], go[1]);
             let thread = std::thread::spawn(move || {
@@ -178,7 +228,7 @@ mod linux {
                 unsafe { libc::close(listener) };
                 seen
             });
-            Some(Watch { thread, theirs: [told_write, go_read] })
+            Some(Watch { thread: Some(thread), theirs: [told_write, go_read] })
         }
 
         /// To be called once the command is started, or could not be.
@@ -194,7 +244,7 @@ mod linux {
         /// After the command and all it started have ended.
         pub fn finish(mut self) -> Seen {
             self.spawned();
-            self.thread.join().unwrap_or_default()
+            self.thread.take().and_then(|thread| thread.join().ok()).unwrap_or_default()
         }
     }
 
@@ -226,30 +276,43 @@ mod linux {
         }
     }
 
-    /// A network with nothing in it but this machine's own loopback. Whether that worked.
-    unsafe fn own_network(uid: u32, maps: &[String; 2]) -> bool {
+    /// Leaves the namespaces named by `flags`. Without root that needs a user
+    /// namespace of one's own, which is entered once. Whether it worked.
+    unsafe fn apart(uid: u32, maps: &[String; 2], flags: c_int) -> bool {
         unsafe {
-            if uid == 0 {
-                if libc::unshare(libc::CLONE_NEWNET) != 0 {
-                    return false;
-                }
-            } else {
-                // Without root, a user namespace of one's own is what allows it.
-                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
-                    return false;
-                }
-                let put = |path: &[u8], text: &[u8]| {
-                    let file = libc::open(path.as_ptr().cast(), libc::O_WRONLY);
-                    if file >= 0 {
-                        libc::write(file, text.as_ptr().cast(), text.len());
-                        libc::close(file);
-                    }
-                };
-                put(b"/proc/self/setgroups\0", b"deny");
-                put(b"/proc/self/uid_map\0", maps[0].as_bytes());
-                put(b"/proc/self/gid_map\0", maps[1].as_bytes());
+            if libc::unshare(flags) == 0 {
+                return true;
             }
-            // Tests talk to themselves over loopback.
+            if uid == 0 || libc::unshare(libc::CLONE_NEWUSER | flags) != 0 {
+                return false;
+            }
+            let put = |path: &[u8], text: &[u8]| {
+                let file = libc::open(path.as_ptr().cast(), libc::O_WRONLY);
+                if file >= 0 {
+                    libc::write(file, text.as_ptr().cast(), text.len());
+                    libc::close(file);
+                }
+            };
+            put(b"/proc/self/setgroups\0", b"deny");
+            put(b"/proc/self/uid_map\0", maps[0].as_bytes());
+            put(b"/proc/self/gid_map\0", maps[1].as_bytes());
+            true
+        }
+    }
+
+    /// What is mounted from here on is seen by this command only.
+    unsafe fn private_mounts() -> bool {
+        unsafe { libc::mount(std::ptr::null(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) == 0 }
+    }
+
+    /// Shows a directory at another path, and goes there.
+    unsafe fn show_at(dir: &std::ffi::CStr, at: &std::ffi::CStr) -> bool {
+        unsafe { libc::mount(dir.as_ptr(), at.as_ptr(), std::ptr::null(), libc::MS_BIND | libc::MS_REC, std::ptr::null()) == 0 && libc::chdir(at.as_ptr()) == 0 }
+    }
+
+    /// Tests talk to themselves over loopback.
+    unsafe fn loopback_up() {
+        unsafe {
             let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
             if socket >= 0 {
                 let mut request: libc::ifreq = std::mem::zeroed();
@@ -261,7 +324,6 @@ mod linux {
                 }
                 libc::close(socket);
             }
-            true
         }
     }
 

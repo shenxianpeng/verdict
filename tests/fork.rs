@@ -114,3 +114,22 @@ fn a_commit_whose_own_oracle_fails_is_not_a_baseline() {
     repo.commit("repaired");
     assert_eq!(repo.ok(&["baseline", "HEAD"])["good"], true);
 }
+
+#[test]
+fn what_was_built_with_its_path_inside_still_works_in_a_fork() {
+    // As a compiler does that writes where its sources are into what it builds.
+    let check = "mkdir -p out\n[ -e out/where ] || pwd > out/where\n[ \"$(cat out/where)\" = \"$(pwd)\" ] && echo 'ok 1 - found' || { echo 'not ok 1 - found'; exit 1; }\n";
+    let repo = Repo::oracle(&[("check.sh", check), (".gitignore", "/out\n")], "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n");
+    assert_eq!(repo.ok(&["baseline", "HEAD"])["good"], true);
+    let fork = repo.fork("work");
+    write(&fork, "README", "words\n");
+    // Either the fork's commands run where the baseline's did, or the fork starts without what was built.
+    let out = repo.temsel_in(&fork, &["check"]);
+    assert_eq!(out.json["ok"], true, "{}", out.raw);
+    let claim = text(&repo.ok_in(&fork, &["propose"])["claim"]).to_string();
+    assert_eq!(repo.temsel(&["verify", &claim]).json["decision"], "ALLOW");
+    repo.ok(&["merge", &claim]);
+    let next = repo.fork("next");
+    write(&next, "README", "more words\n");
+    assert_eq!(repo.temsel_in(&next, &["check"]).json["ok"], true);
+}
