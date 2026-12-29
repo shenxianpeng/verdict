@@ -69,15 +69,15 @@ class Hunks(unittest.TestCase):
 
 
 class Again(unittest.TestCase):
-    def answers(self, *steps, agent="a", topic="t"):
+    def answers(self, *steps, account="a", topic="t"):
         """Each step is the errors of one answer; None is one that does not count."""
         records, last = [], None
         for time, step in enumerate(steps):
             if step == "release":
-                records.append({"kind": "release", "agent": agent, "topic": topic})
+                records.append({"kind": "release", "account": account, "topic": topic})
                 continue
-            seen, last = rules.count(records, agent, topic, [{"fingerprint": f} for f in step or ""], time)
-            records.append({"kind": "verdict", "agent": agent, "topic": topic, "time": time, "counts": step is not None, "seen": seen, "stopped": last})
+            seen, last = rules.count(records, account, topic, [{"fingerprint": f} for f in step or ""], time)
+            records.append({"kind": "verdict", "account": account, "topic": topic, "time": time, "counts": step is not None, "seen": seen, "stopped": last})
         return last, records
 
     def test_three_in_a_row(self):
@@ -99,17 +99,33 @@ class Again(unittest.TestCase):
         for number in range(2):
             seen, stopped = rules.count(records, "a", f"n{number}", [{"fingerprint": "x"}], 9)
             self.assertIsNone(stopped)
-            records.append({"kind": "verdict", "agent": "a", "topic": f"n{number}", "time": 9, "counts": True, "seen": seen})
+            records.append({"kind": "verdict", "account": "a", "topic": f"n{number}", "time": 9, "counts": True, "seen": seen})
         self.assertEqual(rules.count(records, "a", "n", [{"fingerprint": "x"}], 9)[1], {"rule": "agent_day", "fingerprint": "x"})
         self.assertIsNone(rules.count(records, "b", "n", [{"fingerprint": "x"}], 9)[1])
         self.assertIsNone(rules.count(records, "a", "n", [{"fingerprint": "x"}], 9 + rules.DAY)[1])
 
+    def test_another_name_does_not_help(self):
+        records = []
+        for number in range(3):
+            seen, stopped = rules.count(records, "a", "t", [{"fingerprint": "x"}], number)
+            records.append({"kind": "verdict", "agent": f"n{number}", "account": "a", "topic": "t", "time": number, "counts": True, "seen": seen, "stopped": stopped})
+        self.assertEqual(stopped["rule"], "topic")
+        self.assertTrue(rules.stopped_before(records, "t"))
+
+    def test_another_name_and_another_branch_do_not_help_for_long(self):
+        records = []
+        for number in range(5):
+            self.assertIsNone(records and records[-1]["stopped"] or None)
+            seen, stopped = rules.count(records, "a", f"t{number}", [{"fingerprint": "x"}], number)
+            records.append({"kind": "verdict", "agent": f"n{number}", "account": "a", "topic": f"t{number}", "time": number, "counts": True, "seen": seen, "stopped": stopped})
+        self.assertEqual(stopped["rule"], "agent_day")
+
     def test_a_stop_stays_until_it_is_released(self):
         _, records = self.answers("x", "x", "x")
-        self.assertTrue(rules.stopped_before(records, "a", "t"))
-        self.assertFalse(rules.stopped_before(records, "a", "u"))
-        records.append({"kind": "release", "agent": "a", "topic": "t"})
-        self.assertFalse(rules.stopped_before(records, "a", "t"))
+        self.assertTrue(rules.stopped_before(records, "t"))
+        self.assertFalse(rules.stopped_before(records, "u"))
+        records.append({"kind": "release", "account": "a", "topic": "t"})
+        self.assertFalse(rules.stopped_before(records, "t"))
 
     def test_a_moved_line_is_the_same(self):
         self.assertEqual(rules.fingerprint("src/a.rs:4:5", "got 17"), rules.fingerprint("src/a.rs:9:1", "got 3"))

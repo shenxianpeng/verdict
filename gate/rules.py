@@ -158,28 +158,39 @@ def fingerprint(place, message):
     return "gate1:" + hashlib.sha256(plain.encode()).hexdigest()[:16]
 
 
-def since_release(records, agent, topic=None):
-    mine = [r for r in records if r.get("agent") == agent and (topic is None or r.get("topic") == topic)]
+def account_of(record):
+    """Who GitHub says it was. Records from before 2026-12-30 have only the name that the agent gave."""
+    return record.get("account") or record.get("agent")
+
+
+def since_release(records, **which):
+    """The records of a topic, or of an account, after a person last released it."""
+    (key, value), = which.items()
+    mine = [r for r in records if (account_of(r) if key == "account" else r.get(key)) == value]
     last = max((n for n, r in enumerate(mine) if r["kind"] == "release"), default=-1)
     return mine[last + 1 :]
 
 
-def stopped_before(records, agent, topic):
-    for record in since_release(records, agent, topic):
+def stopped_before(records, topic):
+    for record in since_release(records, topic=topic):
         if (record.get("stopped") or {}).get("rule") == "topic":
             return record["stopped"]
     return None
 
 
-def count(records, agent, topic, problems, now):
-    """How often each error of this answer came in a row, and whether to stop."""
+def count(records, account, topic, problems, now):
+    """How often each error of this answer came in a row, and whether to stop.
+
+    The name that an agent gives itself plays no part: with a new one it would
+    start again. In a row is on one branch, whoever pushes to it. In a day is on
+    all branches of the account, so a new branch does not help for long either."""
     places = {}
     for problem in problems:
         places[problem["fingerprint"]] = places.get(problem["fingerprint"], 0) + 1
-    verdicts = [r for r in since_release(records, agent, topic) if r["kind"] == "verdict" and r["counts"]]
+    verdicts = [r for r in since_release(records, topic=topic) if r["kind"] == "verdict" and r["counts"]]
     before = verdicts[-1]["seen"] if verdicts else {}
     seen, stopped = {}, None
-    day = [r for r in since_release(records, agent) if r["kind"] == "verdict" and r["counts"] and now - r["time"] < DAY]
+    day = [r for r in since_release(records, account=account) if r["kind"] == "verdict" and r["counts"] and now - r["time"] < DAY]
     for key, number in places.items():
         last = before.get(key)
         fewer = bool(last) and number < last["places"]
