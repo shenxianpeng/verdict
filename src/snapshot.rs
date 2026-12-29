@@ -19,8 +19,12 @@ pub fn environment(store: &Store, config: &Config) -> Result<BTreeMap<String, St
     }
     // Asking every tool for its version costs more than a fork does, so an
     // answer is kept for a minute.
-    let kept = store.tmp().join(format!("env-{}", object::short(&object::hash(config.env.probe.join("\n").as_bytes()))));
-    let fresh = std::fs::metadata(&kept).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() < 60));
+    let kept = store
+        .tmp()
+        .join(format!("env-{}", object::short(&object::hash(config.env.probe.join("\n").as_bytes()))));
+    let fresh = std::fs::metadata(&kept)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() < 60));
     if fresh {
         if let Ok(known) = serde_json::from_slice(&std::fs::read(&kept)?) {
             return Ok(known);
@@ -39,7 +43,8 @@ pub fn environment(store: &Store, config: &Config) -> Result<BTreeMap<String, St
 }
 
 pub fn make(store: &Store, tree: &str, about: BTreeMap<String, String>) -> Result<(String, Snapshot)> {
-    let snapshot = Snapshot { tree: tree.to_string(), env: object::hash(&serde_json::to_vec(&about)?), about };
+    let snapshot =
+        Snapshot { tree: tree.to_string(), env: object::hash(&serde_json::to_vec(&about)?), about };
     let id = store.put(&Object::new(Body::Snapshot(snapshot.clone())))?;
     Ok((id, snapshot))
 }
@@ -55,10 +60,18 @@ pub struct Baseline {
 
 impl Baseline {
     pub fn read(store: &Store) -> Result<Self> {
-        let text = store.read_ref("baseline").ok_or_else(|| anyhow!("no baseline yet: run `temsel baseline REV`"))?;
-        let (snapshot, commit) = text.split_once(' ').ok_or_else(|| anyhow!("the baseline pointer is damaged"))?;
+        let text = store
+            .read_ref("baseline")
+            .ok_or_else(|| anyhow!("no baseline yet: run `temsel baseline REV`"))?;
+        let (snapshot, commit) =
+            text.split_once(' ').ok_or_else(|| anyhow!("the baseline pointer is damaged"))?;
         let body = store.snapshot(snapshot)?;
-        Ok(Baseline { snapshot: snapshot.to_string(), commit: commit.to_string(), tree: body.tree, env: body.env })
+        Ok(Baseline {
+            snapshot: snapshot.to_string(),
+            commit: commit.to_string(),
+            tree: body.tree,
+            env: body.env,
+        })
     }
 
     pub fn config(&self, git: &Git) -> Result<Config> {

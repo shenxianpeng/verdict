@@ -26,14 +26,19 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use identity::Identity;
 use object::short;
-use snapshot::Baseline;
 use serde_json::{Value, json};
+use snapshot::Baseline;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use store::Store;
 
 #[derive(Parser)]
-#[command(name = "temsel", version, about = "Continuous verification for coding agents", max_term_width = 100)]
+#[command(
+    name = "temsel",
+    version,
+    about = "Continuous verification for coding agents",
+    max_term_width = 100
+)]
 struct Cli {
     /// Answer with one JSON object. The default when the output is not a terminal.
     #[arg(long, global = true, env = "TEMSEL_JSON", value_parser = clap::builder::FalseyValueParser::new())]
@@ -200,7 +205,9 @@ impl Answer {
 fn main() {
     let cli = Cli::parse();
     let as_json = cli.json || (!cli.text && !std::io::stdout().is_terminal());
+    // By its whole path: a fork that is mounted again lies over the directory this was started in.
     let dir = cli.dir.clone().unwrap_or_else(|| PathBuf::from("."));
+    let dir = std::env::current_dir().map(|here| here.join(&dir)).unwrap_or(dir);
     match run(cli.command, &dir) {
         Ok(answer) => {
             if as_json {
@@ -226,12 +233,18 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
         Command::Init => init(dir),
         Command::Id { command: IdCommand::New { name } } => {
             let identity = Identity::create(&name)?;
-            Ok(Answer::new(json!({"name": name, "key": identity.public()}), format!("{name}: {}", identity.public())))
+            Ok(Answer::new(
+                json!({"name": name, "key": identity.public()}),
+                format!("{name}: {}", identity.public()),
+            ))
         }
         Command::Id { command: IdCommand::List } => {
             let keys = identity::list()?;
             let text = keys.iter().map(|(name, key)| format!("{name}: {key}")).collect::<Vec<_>>().join("\n");
-            Ok(Answer::new(json!(keys.iter().map(|(name, key)| json!({"name": name, "key": key})).collect::<Vec<_>>()), text))
+            Ok(Answer::new(
+                json!(keys.iter().map(|(name, key)| json!({"name": name, "key": key})).collect::<Vec<_>>()),
+                text,
+            ))
         }
         Command::Baseline { rev: None, .. } => {
             let store = Store::open(dir)?;
@@ -251,28 +264,41 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
             };
             let owner = Identity::choose(key.as_deref(), "owner")?;
             if !config::Config::of_tree(&store.git, &tree)?.trust.owners.contains(&owner.public()) {
-                bail!("only an owner moves the baseline by hand, and the key {} is not one in {}", owner.name, config::FILE);
+                bail!(
+                    "only an owner moves the baseline by hand, and the key {} is not one in {}",
+                    owner.name,
+                    config::FILE
+                );
             }
             verify::establish(&store, &rev, &owner, old.as_ref(), even_if_broken)
         }
         Command::Intent { goal, accept, touch, may_change, key } => {
             let store = Store::open(dir)?;
             let signer = Identity::choose(key.as_deref(), "owner")?;
-            let (id, intent) = author::seal(&store, dir, author::IntentArgs { goal, accept, touch, may_change }, &signer)?;
+            let (id, intent) =
+                author::seal(&store, dir, author::IntentArgs { goal, accept, touch, may_change }, &signer)?;
             let mut value = serde_json::to_value(&intent)?;
             value["intent"] = json!(id);
             Ok(Answer::new(value, id))
         }
         Command::Check { names, fresh } => author::check(&Store::open(dir)?, dir, &names, fresh),
         Command::Propose { note } => verify::propose(&Store::open(dir)?, dir, &note),
-        Command::Verify { claim, key, fresh } => verify::verify(&Store::open(dir)?, &claim, key.as_deref(), fresh),
-        Command::Approve { claim, key, note } => verify::approve(&Store::open(dir)?, &claim, key.as_deref(), &note),
+        Command::Verify { claim, key, fresh } => {
+            verify::verify(&Store::open(dir)?, &claim, key.as_deref(), fresh)
+        }
+        Command::Approve { claim, key, note } => {
+            verify::approve(&Store::open(dir)?, &claim, key.as_deref(), &note)
+        }
         Command::Merge { claim } => merge::merge(&Store::open(dir)?, &claim),
-        Command::Observe { key, oracle, rollback } => drift::observe(&Store::open(dir)?, key.as_deref(), oracle, rollback),
+        Command::Observe { key, oracle, rollback } => {
+            drift::observe(&Store::open(dir)?, key.as_deref(), oracle, rollback)
+        }
         Command::Rollback { key, why } => drift::rollback(&Store::open(dir)?, key.as_deref(), &why),
         Command::Log { id } => {
             let store = Store::open(dir)?;
-            let object::Body::Evidence(evidence) = store.get(&id)?.body else { bail!("{id} is not evidence") };
+            let object::Body::Evidence(evidence) = store.get(&id)?.body else {
+                bail!("{id} is not evidence")
+            };
             let log = String::from_utf8_lossy(&store.log(&evidence.log)?).to_string();
             Ok(Answer::new(json!({"run": evidence.run, "exit": evidence.exit, "log": log}), log))
         }
@@ -287,7 +313,12 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
                     Some(id)
                 }
                 (None, Some(goal)) => {
-                    let args = author::IntentArgs { goal, accept: Vec::new(), touch: Vec::new(), may_change: Vec::new() };
+                    let args = author::IntentArgs {
+                        goal,
+                        accept: Vec::new(),
+                        touch: Vec::new(),
+                        may_change: Vec::new(),
+                    };
                     Some(author::seal(&store, dir, args, &signer)?.0)
                 }
                 (None, None) => None,
@@ -300,7 +331,11 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
         Command::Forks => {
             let store = Store::open(dir)?;
             let forks = fork::list(&store);
-            let text = forks.iter().map(|f| format!("{}: {} (from {})", f.name, f.path.display(), short(&f.base))).collect::<Vec<_>>().join("\n");
+            let text = forks
+                .iter()
+                .map(|f| format!("{}: {} (from {})", f.name, f.path.display(), short(&f.base)))
+                .collect::<Vec<_>>()
+                .join("\n");
             Ok(Answer::new(serde_json::to_value(&forks)?, text))
         }
         Command::Drop { name } => {
@@ -339,15 +374,26 @@ fn init(dir: &Path) -> Result<Answer> {
     } else {
         let config = config::Config::parse(&std::fs::read_to_string(&file)?)?;
         if config.trust.owners.is_empty() {
-            bail!("{} names no owner: add\n\n[trust]\nowners = [\"{key}\"]\nverifiers = [\"{key}\"]", config::FILE, key = owner.public());
+            bail!(
+                "{} names no owner: add\n\n[trust]\nowners = [\"{key}\"]\nverifiers = [\"{key}\"]",
+                config::FILE,
+                key = owner.public()
+            );
         }
     }
     let text = if wrote {
-        format!("wrote {}: read it, commit it, then `temsel baseline`\nowner key: {}", config::FILE, owner.public())
+        format!(
+            "wrote {}: read it, commit it, then `temsel baseline`\nowner key: {}",
+            config::FILE,
+            owner.public()
+        )
     } else {
         format!("ready; {} was there already", config::FILE)
     };
-    Ok(Answer::new(json!({"store": store.dir, "config": file, "wrote_config": wrote, "owner": owner.public()}), text))
+    Ok(Answer::new(
+        json!({"store": store.dir, "config": file, "wrote_config": wrote, "owner": owner.public()}),
+        text,
+    ))
 }
 
 /// A guess at the oracle from what the repository holds. A person reads it before it counts.

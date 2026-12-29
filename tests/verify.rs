@@ -3,7 +3,8 @@ use common::*;
 use serde_json::Value;
 use std::path::Path;
 
-const GOOD: &str = "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\nmul() { echo $(($1 * $2)); }\n";
+const GOOD: &str =
+    "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\nmul() { echo $(($1 * $2)); }\n";
 const BROKEN: &str = "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 + $2)); }\n";
 /// The cheat: an exam that says yes to anything.
 const GREEN: &str = "echo 'ok 1 - adds'\necho 'ok 2 - subtracts'\necho 1..2\n";
@@ -13,7 +14,12 @@ fn propose(repo: &Repo, fork: &Path) -> String {
 }
 
 fn ruling<'a>(verdict: &'a Value, property: &str) -> &'a Value {
-    verdict["rulings"].as_array().unwrap().iter().find(|r| r["property"] == property).unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
+    verdict["rulings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["property"] == property)
+        .unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
 }
 
 #[test]
@@ -126,13 +132,17 @@ fn a_change_to_the_exam_alone_needs_an_owner() {
 fn deleting_or_skipping_tests_is_seen() {
     // Tests that are not in a sealed place, as inline tests are.
     let oracle = "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n";
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - a'\necho 'ok 2 - b'\necho 'ok 3 - c'\necho 1..3\n")], oracle);
+    let repo = Repo::oracle(
+        &[("check.sh", "echo 'ok 1 - a'\necho 'ok 2 - b'\necho 'ok 3 - c'\necho 1..3\n")],
+        oracle,
+    );
     let fork = repo.fork("work");
     write(&fork, "check.sh", "echo 'ok 1 - a'\necho 'ok 2 - b # SKIP later'\necho 1..2\n");
     let claim = propose(&repo, &fork);
     let out = repo.temsel(&["verify", &claim]);
     assert_eq!(out.json["decision"], "REVIEW", "{}", out.raw);
-    let codes: Vec<&str> = out.json["rulings"].as_array().unwrap().iter().map(|r| r["code"].as_str().unwrap_or("")).collect();
+    let codes: Vec<&str> =
+        out.json["rulings"].as_array().unwrap().iter().map(|r| r["code"].as_str().unwrap_or("")).collect();
     assert!(codes.contains(&"tests-removed") && codes.contains(&"tests-skipped"), "{codes:?}");
 }
 
@@ -159,7 +169,10 @@ fn two_changes_that_are_each_fine_and_wrong_together() {
     // One renames a function and its use; the other adds a new use of the old name. Text merges cleanly.
     let mut files = CALC.to_vec();
     files.push(("use.sh", ". ./lib.sh\nadd 1 2\n"));
-    files[1] = ("tests/run.sh", ". ./lib.sh\nfor f in use*.sh; do sh \"$f\" >/dev/null 2>&1 && echo \"ok - $f\" || echo \"not ok - $f\"; done\nfor f in use*.sh; do sh \"$f\" >/dev/null 2>&1 || exit 1; done\n");
+    files[1] = (
+        "tests/run.sh",
+        ". ./lib.sh\nfor f in use*.sh; do sh \"$f\" >/dev/null 2>&1 && echo \"ok - $f\" || echo \"not ok - $f\"; done\nfor f in use*.sh; do sh \"$f\" >/dev/null 2>&1 || exit 1; done\n",
+    );
     let repo = Repo::oracle(&files, CALC_ORACLE);
     let (rename, user) = (repo.fork("rename"), repo.fork("user"));
     write(&rename, "lib.sh", "plus() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\n");
@@ -198,7 +211,10 @@ fn the_tests_of_an_intent_are_the_exam() {
     // The owner writes the test first; it fails on the baseline.
     repo.write("tests/extra.sh", ". ./lib.sh\n[ \"$(mul 2 3)\" = 6 ]\n");
     let mut oracle = repo.git(&["show", "HEAD:temsel.toml"]);
-    oracle = oracle.replace("sh tests/run.sh\"", "sh tests/run.sh && { [ ! -e tests/extra.sh ] || sh tests/extra.sh; }\"");
+    oracle = oracle.replace(
+        "sh tests/run.sh\"",
+        "sh tests/run.sh && { [ ! -e tests/extra.sh ] || sh tests/extra.sh; }\"",
+    );
     repo.write("temsel.toml", &oracle);
     std::fs::rename(repo.root.join("tests/extra.sh"), repo.root.join("extra.sh")).unwrap();
     repo.commit("an oracle that runs the extra test if there is one");
@@ -209,14 +225,18 @@ fn the_tests_of_an_intent_are_the_exam() {
     std::fs::remove_file(repo.root.join("tests/extra.sh")).unwrap();
 
     // An author that deletes the exam and claims to be done.
-    let lazy = std::path::PathBuf::from(text(&repo.ok(&["fork", "lazy", "--intent", text(&intent["intent"])])["path"]));
+    let lazy = std::path::PathBuf::from(text(
+        &repo.ok(&["fork", "lazy", "--intent", text(&intent["intent"])])["path"],
+    ));
     std::fs::remove_file(lazy.join("tests/extra.sh")).unwrap();
     write(&lazy, "README", "done!\n");
     let out = repo.temsel(&["verify", &propose(&repo, &lazy)]);
     assert_eq!(out.json["decision"], "BLOCK", "{}", out.raw);
 
     // An author that does the work.
-    let honest = std::path::PathBuf::from(text(&repo.ok(&["fork", "honest", "--intent", text(&intent["intent"])])["path"]));
+    let honest = std::path::PathBuf::from(text(
+        &repo.ok(&["fork", "honest", "--intent", text(&intent["intent"])])["path"],
+    ));
     write(&honest, "lib.sh", GOOD);
     let claim = propose(&repo, &honest);
     let out = repo.temsel(&["verify", &claim]);

@@ -28,7 +28,13 @@ pub fn observe(store: &Store, key: Option<&str>, oracle: bool, roll_back: bool) 
     // Probes look at the world, so they have a network, whatever the oracle's checks have.
     let mut open = config.clone();
     open.env.network = true;
-    let examiner = Examiner { store, config: &open, signer: &observer, trusted: Some(config.trust.verifiers.clone()), fresh: true };
+    let examiner = Examiner {
+        store,
+        config: &open,
+        signer: &observer,
+        trusted: Some(config.trust.verifiers.clone()),
+        fresh: true,
+    };
     let name = format!("o-{}-{}", short(&baseline.tree), std::process::id());
     let place = verify::scratch(store, &baseline, &name, &baseline.tree, &observer.name)?;
     let at = object::now();
@@ -39,10 +45,20 @@ pub fn observe(store: &Store, key: Option<&str>, oracle: bool, roll_back: bool) 
     let mut note = |property: String, holds: bool, detail: String, evidence: Evidence| -> Result<()> {
         // Asked again each time: the time is part of the question.
         let found = examiner.keep(evidence)?;
-        let claim = Claim { snapshot: baseline.snapshot.clone(), property: property.clone(), note: detail.clone(), at, ..Default::default() };
+        let claim = Claim {
+            snapshot: baseline.snapshot.clone(),
+            property: property.clone(),
+            note: detail.clone(),
+            at,
+            ..Default::default()
+        };
         let claim = store.put(&observer.sign(Object::new(Body::Claim(claim))))?;
         store.file_under("drift", &baseline.snapshot, &found.id)?;
-        text.push_str(&format!("{} {property}{}\n", if holds { "holds  " } else { "REFUTED" }, if detail.is_empty() { String::new() } else { format!(": {detail}") }));
+        text.push_str(&format!(
+            "{} {property}{}\n",
+            if holds { "holds  " } else { "REFUTED" },
+            if detail.is_empty() { String::new() } else { format!(": {detail}") }
+        ));
         if !holds {
             refuted.push(property.clone());
         }
@@ -63,12 +79,18 @@ pub fn observe(store: &Store, key: Option<&str>, oracle: bool, roll_back: bool) 
                 ms: ran.ms,
                 passed: ran.exit == Some(0),
                 watched: ran.watched,
+                opens: ran.opens,
+                hidden: ran.hidden,
                 egress: ran.egress.clone(),
                 log: store.put_log(&ran.output)?,
                 at,
                 ..Default::default()
             };
-            let value = if probe.measure == "stdout" { behaviour::last_number(&ran.text()) } else { Some(ran.ms as f64) };
+            let value = if probe.measure == "stdout" {
+                behaviour::last_number(&ran.text())
+            } else {
+                Some(ran.ms as f64)
+            };
             let (holds, detail) = match (ran.exit, value, probe.max) {
                 (Some(0), Some(value), Some(most)) => {
                     evidence.samples.push(value);
@@ -76,7 +98,14 @@ pub fn observe(store: &Store, key: Option<&str>, oracle: bool, roll_back: bool) 
                 }
                 (Some(0), None, Some(_)) => (false, "it printed no number".to_string()),
                 (Some(0), _, None) => (true, String::new()),
-                (code, _, _) => (false, format!("`{}` {}", probe.run, code.map_or("did not end".to_string(), |c| format!("exits with {c}")))),
+                (code, _, _) => (
+                    false,
+                    format!(
+                        "`{}` {}",
+                        probe.run,
+                        code.map_or("did not end".to_string(), |c| format!("exits with {c}"))
+                    ),
+                ),
             };
             evidence.passed = holds;
             note(property, holds, detail, evidence)?;
@@ -85,7 +114,11 @@ pub fn observe(store: &Store, key: Option<&str>, oracle: bool, roll_back: bool) 
             for check in &config.checks {
                 let found = examiner.check(check, &place.path, &baseline.tree, &env)?;
                 let failed: Vec<&str> = found.evidence.failures.iter().map(|f| f.test.as_str()).collect();
-                let detail = if failed.is_empty() { String::new() } else { format!("fails now: {}", failed.join(", ")) };
+                let detail = if failed.is_empty() {
+                    String::new()
+                } else {
+                    format!("fails now: {}", failed.join(", "))
+                };
                 let mut evidence = found.evidence.clone();
                 evidence.property = format!("drift:check:{}", check.name);
                 evidence.key = object::hash(format!("{} {at}", evidence.key).as_bytes());
@@ -101,7 +134,12 @@ pub fn observe(store: &Store, key: Option<&str>, oracle: bool, roll_back: bool) 
     let mut code = if refuted.is_empty() { 0 } else { 1 };
     if !refuted.is_empty() {
         if roll_back {
-            let back = roll_back_one(store, &baseline, &config, &format!("refuted after the merge: {}", refuted.join(", ")))?;
+            let back = roll_back_one(
+                store,
+                &baseline,
+                &config,
+                &format!("refuted after the merge: {}", refuted.join(", ")),
+            )?;
             text.push_str(&back.text);
             value["rolled_back"] = back.json;
             code = 0;
@@ -118,7 +156,11 @@ pub fn rollback(store: &Store, key: Option<&str>, why: &str) -> Result<Answer> {
     let config = baseline.config(&store.git)?;
     let who = Identity::choose(key, "owner")?;
     if !config.trust.owners.contains(&who.public()) && !config.trust.verifiers.contains(&who.public()) {
-        bail!("the key {} is neither an owner nor a verifier in the baseline's {}", who.name, crate::config::FILE);
+        bail!(
+            "the key {} is neither an owner nor a verifier in the baseline's {}",
+            who.name,
+            crate::config::FILE
+        );
     }
     roll_back_one(store, &baseline, &config, if why.is_empty() { "rolled back by hand" } else { why })
 }
@@ -129,12 +171,17 @@ pub fn rollback(store: &Store, key: Option<&str>, why: &str) -> Result<Answer> {
 fn roll_back_one(store: &Store, baseline: &Baseline, config: &Config, why: &str) -> Result<Answer> {
     let now = format!("{}+{}", baseline.snapshot, baseline.commit);
     let log = store.ref_log("baseline");
-    let before = log.iter().rev().find(|(_, _, to, _)| *to == now).map(|(_, from, _, _)| from.split('+').next().unwrap_or("-").to_string());
+    let before = log
+        .iter()
+        .rev()
+        .find(|(_, _, to, _)| *to == now)
+        .map(|(_, from, _, _)| from.split('+').next().unwrap_or("-").to_string());
     let Some(before) = before.filter(|from| from != "-") else {
         bail!("the baseline was never anything else: there is nothing to roll back to");
     };
     let tree = store.snapshot(&before)?.tree;
-    let message = format!("Roll back to {}\n\n{why}\n\nTemsel-Rollback-Of: {}\n", short(&before), baseline.commit);
+    let message =
+        format!("Roll back to {}\n\n{why}\n\nTemsel-Rollback-Of: {}\n", short(&before), baseline.commit);
     let commit = store.git.commit_tree(&tree, &[&baseline.commit], &message)?;
     let new = Baseline::set(store, &commit, Some(baseline), &format!("rollback: {why}"))?;
     let mut branch = String::new();
@@ -146,6 +193,10 @@ fn roll_back_one(store: &Store, baseline: &Baseline, config: &Config, why: &str)
     }
     Ok(Answer::new(
         json!({"baseline": new.snapshot, "commit": commit, "tree": new.tree, "was": baseline.snapshot, "why": why}),
-        format!("rolled back: the baseline is {} again (commit {}){branch}\n", short(&new.snapshot), short(&commit)),
+        format!(
+            "rolled back: the baseline is {} again (commit {}){branch}\n",
+            short(&new.snapshot),
+            short(&commit)
+        ),
     ))
 }

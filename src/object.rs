@@ -128,6 +128,10 @@ pub struct Failure {
     pub repro: String,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -163,9 +167,15 @@ pub struct Evidence {
     /// A budget's measurements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub samples: Vec<f64>,
-    /// Whether the run was watched for network use and for secrets read.
+    /// Whether attempts to connect were noted.
     #[serde(default)]
     pub watched: bool,
+    /// Whether every file that was opened was looked at, for secrets.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opens: bool,
+    /// Whether the places where secrets are kept were out of the run's reach.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
     /// Where it tried to connect to, outside this machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<String>,
@@ -259,10 +269,6 @@ impl Object {
         plain.bytes()
     }
 
-    pub fn id(&self) -> String {
-        blake3::hash(&self.bytes()).to_hex().to_string()
-    }
-
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value: serde_json::Value = serde_json::from_slice(bytes).context("not JSON")?;
         let format = value.get("temsel").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -298,10 +304,12 @@ mod tests {
     #[test]
     fn the_same_content_has_the_same_id() {
         let about = BTreeMap::from([("os".to_string(), "linux".to_string())]);
-        let one = Object::new(Body::Snapshot(Snapshot { tree: "t".into(), env: "e".into(), about: about.clone() }));
+        let one =
+            Object::new(Body::Snapshot(Snapshot { tree: "t".into(), env: "e".into(), about: about.clone() }));
         let two = Object::new(Body::Snapshot(Snapshot { tree: "t".into(), env: "e".into(), about }));
         assert_eq!(one.id(), two.id());
-        let other = Object::new(Body::Snapshot(Snapshot { tree: "u".into(), env: "e".into(), ..Default::default() }));
+        let other =
+            Object::new(Body::Snapshot(Snapshot { tree: "u".into(), env: "e".into(), ..Default::default() }));
         assert_ne!(one.id(), other.id());
     }
 
@@ -314,7 +322,10 @@ mod tests {
             ..Default::default()
         }));
         let bytes = object.bytes();
-        assert_eq!(String::from_utf8_lossy(&bytes), r#"{"at":7,"kind":"claim","property":"check:test","snapshot":"s","temsel":1}"#);
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            r#"{"at":7,"kind":"claim","property":"check:test","snapshot":"s","temsel":1}"#
+        );
         assert_eq!(Object::parse(&bytes).unwrap(), object);
     }
 

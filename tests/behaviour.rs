@@ -44,7 +44,12 @@ fn verdict(repo: &Repo, fork: &Path) -> Value {
 }
 
 fn ruling<'a>(verdict: &'a Value, property: &str) -> &'a Value {
-    verdict["rulings"].as_array().unwrap().iter().find(|r| r["property"] == property).unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
+    verdict["rulings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["property"] == property)
+        .unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
 }
 
 #[test]
@@ -107,7 +112,11 @@ fn tests_are_green_and_a_budget_is_broken() {
     write(&fat, "cli.sh", &format!("{CLI}# {}\n", "padding ".repeat(12)));
     let verdict_one = verdict(&repo, &fat);
     let size = ruling(&verdict_one, "budget:size");
-    assert_eq!((verdict_one["decision"].clone(), size["code"].clone()), ("BLOCK".into(), "regressed".into()), "{verdict_one}");
+    assert_eq!(
+        (verdict_one["decision"].clone(), size["code"].clone()),
+        ("BLOCK".into(), "regressed".into()),
+        "{verdict_one}"
+    );
     assert!(text(&size["detail"]).contains("may grow by 50%"), "{size}");
 
     let slow = repo.fork("slow");

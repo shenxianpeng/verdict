@@ -31,7 +31,8 @@ pub fn home() -> PathBuf {
 }
 
 fn key_path(name: &str) -> Result<PathBuf> {
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
         bail!("a key's name is letters, digits, '-', '_' and '.': {name:?}");
     }
     Ok(home().join("keys").join(format!("{name}.key")))
@@ -51,7 +52,8 @@ impl Identity {
 
     pub fn load(name: &str) -> Result<Self> {
         let path = key_path(name)?;
-        let text = fs::read_to_string(&path).with_context(|| format!("no key named {name} (temsel id new {name})"))?;
+        let text = fs::read_to_string(&path)
+            .with_context(|| format!("no key named {name} (temsel id new {name})"))?;
         Self::from_secret(name, text.trim())
     }
 
@@ -61,8 +63,11 @@ impl Identity {
 
     /// From the secret itself, as a service gets it from its settings.
     pub fn from_secret(name: &str, secret: &str) -> Result<Self> {
-        let bytes: [u8; 32] =
-            B64.decode(secret.trim_end_matches('=')).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| anyhow!("the key {name} is not a key"))?;
+        let bytes: [u8; 32] = B64
+            .decode(secret.trim_end_matches('='))
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| anyhow!("the key {name} is not a key"))?;
         Ok(Identity { name: name.to_string(), key: SigningKey::from_bytes(&bytes) })
     }
 
@@ -136,7 +141,11 @@ mod tests {
     use crate::object::{Body, Claim};
 
     fn claim() -> Object {
-        Object::new(Body::Claim(Claim { snapshot: "s".into(), property: "satisfies".into(), ..Default::default() }))
+        Object::new(Body::Claim(Claim {
+            snapshot: "s".into(),
+            property: "satisfies".into(),
+            ..Default::default()
+        }))
     }
 
     #[test]

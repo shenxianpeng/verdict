@@ -9,6 +9,8 @@ pub struct Repo {
     _dir: tempfile::TempDir,
     pub root: PathBuf,
     pub home: PathBuf,
+    /// The home directory of whoever runs Temsel, where a test needs its own.
+    pub user_home: std::cell::RefCell<Option<PathBuf>>,
 }
 
 pub struct Out {
@@ -36,7 +38,10 @@ impl Repo {
         let owner = repo.ok(&["id", "new", "owner"])["key"].as_str().unwrap().to_string();
         // These tests are about other things than watching, which only Linux can do.
         let policy = if oracle.contains("[policy]") { "" } else { "[policy]\nallow_unwatched = true\n" };
-        repo.write("temsel.toml", &format!("{oracle}\n{policy}[trust]\nowners = [\"{owner}\"]\nverifiers = [\"{owner}\"]\n"));
+        repo.write(
+            "temsel.toml",
+            &format!("{oracle}\n{policy}[trust]\nowners = [\"{owner}\"]\nverifiers = [\"{owner}\"]\n"),
+        );
         repo.ok(&["init"]);
         repo.commit("the oracle");
         repo.ok(&["baseline", "HEAD", "--even-if-broken"]);
@@ -54,7 +59,7 @@ impl Repo {
         let root = dir.path().canonicalize().unwrap().join("repo");
         let home = dir.path().canonicalize().unwrap().join("home");
         std::fs::create_dir_all(&root).unwrap();
-        let repo = Repo { _dir: dir, root, home };
+        let repo = Repo { _dir: dir, root, home, user_home: Default::default() };
         repo.git(&["init", "-q", "-b", "main"]);
         for (path, text) in files {
             repo.write(path, text);
@@ -78,7 +83,11 @@ impl Repo {
     }
 
     pub fn temsel_in(&self, dir: &Path, args: &[&str]) -> Out {
-        let out = Command::new(env!("CARGO_BIN_EXE_temsel"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_temsel"));
+        if let Some(home) = &*self.user_home.borrow() {
+            command.env("HOME", home);
+        }
+        let out = command
             .current_dir(dir)
             .args(args)
             .env("TEMSEL_HOME", &self.home)

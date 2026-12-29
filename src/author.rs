@@ -36,8 +36,10 @@ pub fn seal(store: &Store, dir: &Path, args: IntentArgs, signer: &Identity) -> R
     let mut accept = BTreeMap::new();
     for file in &args.accept {
         let full = dir.join(file).canonicalize().with_context(|| format!("no file {}", file.display()))?;
-        let inside = full.strip_prefix(&root).map_err(|_| anyhow!("{} is outside the repository", file.display()))?;
-        let blob = here.run([std::ffi::OsStr::new("hash-object"), std::ffi::OsStr::new("-w"), full.as_os_str()])?;
+        let inside =
+            full.strip_prefix(&root).map_err(|_| anyhow!("{} is outside the repository", file.display()))?;
+        let blob =
+            here.run([std::ffi::OsStr::new("hash-object"), std::ffi::OsStr::new("-w"), full.as_os_str()])?;
         accept.insert(inside.to_string_lossy().replace('\\', "/"), blob);
     }
     let intent = Intent {
@@ -80,7 +82,6 @@ pub fn show_exam(store: &Store, fork: &Fork) -> Result<()> {
 /// Where a command of the author runs: a fork, or any working tree, held against the baseline.
 pub struct Place {
     pub root: PathBuf,
-    pub fork: Option<Fork>,
     pub base: String,
     pub base_tree: String,
     pub intent: Option<String>,
@@ -88,20 +89,19 @@ pub struct Place {
 }
 
 pub fn place(store: &Store, dir: &Path) -> Result<Place> {
-    let root = Git::at(dir).root()?;
     match fork::here(store, dir) {
         Ok(fork) => Ok(Place {
-            root,
-            base: fork.base.clone(),
-            base_tree: fork.base_tree.clone(),
-            intent: fork.intent.clone(),
-            author: fork.author.clone(),
-            fork: Some(fork),
+            root: Git::at(dir).root()?,
+            base: fork.base,
+            base_tree: fork.base_tree,
+            intent: fork.intent,
+            author: fork.author,
         }),
         Err(_) => {
+            let root = Git::at(dir).root()?;
             let baseline = Baseline::read(store)?;
             let author = std::env::var("TEMSEL_AS").unwrap_or_else(|_| "author".to_string());
-            Ok(Place { root, fork: None, base: baseline.snapshot, base_tree: baseline.tree, intent: None, author })
+            Ok(Place { root, base: baseline.snapshot, base_tree: baseline.tree, intent: None, author })
         }
     }
 }
@@ -131,14 +131,21 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
         let evidence = &found.evidence;
         // What the same check said on the code this work started from, if anyone asked.
         let spec = json!({"run": check.run, "format": check.format});
-        let before = past.key(&evidence.property, &spec, &place.base_tree, &body.env, &check.inputs).ok().and_then(|key| past.known(&key));
+        let before = past
+            .key(&evidence.property, &spec, &place.base_tree, &body.env, &check.inputs)
+            .ok()
+            .and_then(|key| past.known(&key));
         let mut failures = Vec::new();
         let mut mine = 0;
         for failure in &evidence.failures {
             let on_base = match &before {
                 None => "unknown",
                 Some(before) if before.evidence.tests.is_empty() => {
-                    if before.evidence.passed { "passes" } else { "fails" }
+                    if before.evidence.passed {
+                        "passes"
+                    } else {
+                        "fails"
+                    }
                 }
                 Some(before) => match before.evidence.tests.get(&failure.test) {
                     Some(Outcome::Fail) => "fails",
@@ -183,8 +190,19 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
             "baseline-broken"
         };
         ok &= status == "pass";
-        let head = format!("{}: {} ({}{} ms, {} tests)\n", check.name, status.to_uppercase(), if found.reused { "known, " } else { "" }, evidence.ms, evidence.tests.len().max(evidence.count as usize));
-        text.insert_str(text.len() - text.lines().rev().take_while(|l| l.starts_with("  ")).map(|l| l.len() + 1).sum::<usize>(), &head);
+        let head = format!(
+            "{}: {} ({}{} ms, {} tests)\n",
+            check.name,
+            status.to_uppercase(),
+            if found.reused { "known, " } else { "" },
+            evidence.ms,
+            evidence.tests.len().max(evidence.count as usize)
+        );
+        text.insert_str(
+            text.len()
+                - text.lines().rev().take_while(|l| l.starts_with("  ")).map(|l| l.len() + 1).sum::<usize>(),
+            &head,
+        );
         checks.push(json!({
             "name": check.name, "status": status, "reused": found.reused, "ms": evidence.ms,
             "tests": evidence.tests.len().max(evidence.count as usize), "failures": failures, "evidence": found.id,
@@ -200,7 +218,11 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
         }
     };
     note("forbidden", &touched.forbidden, "no change may touch these, and the verifier will block it");
-    note("sealed", &touched.sealed, "these are sealed: the verifier runs the baseline's, and an owner must approve yours");
+    note(
+        "sealed",
+        &touched.sealed,
+        "these are sealed: the verifier runs the baseline's, and an owner must approve yours",
+    );
     note("outside-intent", &touched.outside, "the intent does not name these, so a person will be asked");
     let radius = touched.radius(&config)?;
     Ok(Answer {

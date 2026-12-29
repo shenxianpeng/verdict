@@ -66,7 +66,9 @@ fn a_failure_that_the_baseline_has_too_is_not_blamed_on_the_change() {
 fn a_test_that_passes_when_run_again_is_called_flaky() {
     let mut files = CALC.to_vec();
     files.push(("tests/extra.sh", "if [ -e .flake ]; then echo 'ok 1 - sometimes'; else : > .flake; echo 'not ok 1 - sometimes'; exit 1; fi\n"));
-    let oracle = CALC_ORACLE.replace("sh tests/run.sh {}", "sh tests/extra.sh {}").replace("\"sh tests/run.sh\"", "\"sh tests/extra.sh\"");
+    let oracle = CALC_ORACLE
+        .replace("sh tests/run.sh {}", "sh tests/extra.sh {}")
+        .replace("\"sh tests/run.sh\"", "\"sh tests/extra.sh\"");
     let repo = Repo::oracle(&files, &oracle);
     let fork = repo.fork("work");
     // The first run on the baseline left the mark behind; start as if it never ran.
@@ -104,7 +106,11 @@ fn the_author_is_told_what_the_verifier_will_hold_against_the_change() {
     assert_eq!(notes[0]["code"], "forbidden");
     assert_eq!(notes[0]["paths"][0], "deploy/prod.env");
     assert_eq!(notes[1]["code"], "sealed");
-    assert_eq!(notes[1]["paths"].as_array().unwrap().len(), 1, "a new test is not a change to the exam: {notes:?}");
+    assert_eq!(
+        notes[1]["paths"].as_array().unwrap().len(),
+        1,
+        "a new test is not a change to the exam: {notes:?}"
+    );
     assert_eq!(out["radius"]["files"], 3);
 }
 
@@ -115,7 +121,10 @@ fn an_intent_is_sealed_and_its_exam_is_shown_to_the_author() {
     let intent = repo.ok(&["intent", "--goal", "add mul", "--accept", "tests/mul.sh", "--touch", "lib.sh"]);
     let id = text(&intent["intent"]);
     let shown = repo.ok(&["show", id]);
-    assert_eq!((shown["kind"].clone(), shown["signed"].clone(), shown["goal"].clone()), ("intent".into(), true.into(), "add mul".into()));
+    assert_eq!(
+        (shown["kind"].clone(), shown["signed"].clone(), shown["goal"].clone()),
+        ("intent".into(), true.into(), "add mul".into())
+    );
     assert_eq!(shown["base"], repo.ok(&["baseline"])["snapshot"]);
 
     let fork = std::path::PathBuf::from(text(&repo.ok(&["fork", "work", "--intent", id])["path"]));

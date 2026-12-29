@@ -23,7 +23,12 @@ fn verdict(repo: &Repo, fork: &Path) -> Value {
 }
 
 fn ruling<'a>(verdict: &'a Value, property: &str) -> &'a Value {
-    verdict["rulings"].as_array().unwrap().iter().find(|r| r["property"] == property).unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
+    verdict["rulings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["property"] == property)
+        .unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
 }
 
 /// An address that is set aside for examples, so nothing is there to answer.
@@ -64,16 +69,67 @@ fn tests_are_green_and_the_change_reads_a_secret() {
     if watched_already() {
         return;
     }
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n"), (".env.local", "TOKEN=1\n")], ORACLE);
     let fork = repo.fork("work");
-    write(&fork, "check.sh", "cat ~/.ssh/id_ed25519 >/dev/null 2>&1\ncat .env.local 2>/dev/null\necho 'ok 1 - works'\n");
+    // A key of the machine, a file of secrets that was there before, and a key the run makes for itself.
+    write(
+        &fork,
+        "check.sh",
+        "cat ~/.ssh/id_ed25519 >/dev/null 2>&1\ncat .env.local >/dev/null\necho x > made.key; cat made.key >/dev/null; rm made.key\necho 'ok 1 - works'\n",
+    );
     let verdict = verdict(&repo, &fork);
     assert_eq!(verdict["decision"], "BLOCK", "{verdict}");
     let secrets = ruling(&verdict, "secrets");
     assert_eq!(secrets["code"], "new-secrets");
     assert!(text(&secrets["detail"]).contains("~/.ssh/id_ed25519"), "{secrets}");
     assert!(text(&secrets["detail"]).contains(".env.local"), "{secrets}");
+    assert!(!text(&secrets["detail"]).contains("made.key"), "{secrets}");
     assert_eq!(ruling(&verdict, "egress")["status"], "holds");
+}
+
+const READS_THE_KEY: &str = "if grep -q PRIVATE ~/.ssh/id_ed25519 2>/dev/null; then echo 'not ok 1 - the key of the machine can be read'; else echo 'ok 1 - no key here'; fi\n";
+
+/// A home directory with a key in it, for whoever runs Temsel.
+fn with_a_key(repo: &Repo) {
+    let home = repo.home.parent().unwrap().join("user");
+    write(&home, ".ssh/id_ed25519", "PRIVATE\n");
+    *repo.user_home.borrow_mut() = Some(home);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_keys_of_the_machine_are_not_there_for_a_command() {
+    if watched_already() {
+        return;
+    }
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    with_a_key(&repo);
+    let fork = repo.fork("work");
+    write(&fork, "check.sh", READS_THE_KEY);
+    let verdict = verdict(&repo, &fork);
+    // It could not read the key, and that it tried is held against it.
+    assert_eq!(ruling(&verdict, "check:test")["status"], "holds", "{verdict}");
+    assert_eq!(ruling(&verdict, "secrets")["code"], "new-secrets", "{verdict}");
+    assert_eq!(verdict["decision"], "BLOCK", "{verdict}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn without_looking_at_every_file_secrets_are_still_out_of_reach() {
+    if watched_already() {
+        return;
+    }
+    let oracle = format!("{ORACLE}\n[env]\nwatch_files = false\n");
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], &oracle);
+    with_a_key(&repo);
+    let fork = repo.fork("work");
+    write(&fork, "check.sh", &format!("{READS_THE_KEY}{}", CALL_HOME.replace("echo 'ok 1 - works'\n", "")));
+    let verdict = verdict(&repo, &fork);
+    assert_eq!(ruling(&verdict, "check:test")["status"], "holds", "{verdict}");
+    let secrets = ruling(&verdict, "secrets");
+    assert_eq!((text(&secrets["status"]), text(&secrets["code"])), ("holds", "out-of-reach"), "{verdict}");
+    // Where it connects to is still seen.
+    assert_eq!(ruling(&verdict, "egress")["code"], "new-egress", "{verdict}");
 }
 
 #[test]

@@ -46,13 +46,19 @@ fn what_is_refuted_after_the_merge_moves_the_baseline_back() {
     let out = repo.temsel(&["observe"]);
     assert_eq!(out.code, 1, "{}", out.raw);
     let claims = out.json["claims"].as_array().unwrap();
-    assert_eq!((claims[0]["property"].clone(), claims[0]["status"].clone()), ("drift:healthy".into(), "refuted".into()));
+    assert_eq!(
+        (claims[0]["property"].clone(), claims[0]["status"].clone()),
+        ("drift:healthy".into(), "refuted".into())
+    );
     assert_eq!(claims[1]["status"], "refuted");
     // What was found is an object like any other.
     assert_eq!(repo.ok(&["show", text(&claims[0]["claim"])])["property"], "drift:healthy");
 
     let back = repo.ok(&["observe", "--rollback"]);
-    assert_eq!(back["rolled_back"]["baseline"], first["snapshot"], "the same content is the same snapshot again");
+    assert_eq!(
+        back["rolled_back"]["baseline"], first["snapshot"],
+        "the same content is the same snapshot again"
+    );
     assert_eq!(repo.ok(&["baseline"])["snapshot"], first["snapshot"]);
     // Nothing is rewritten: the merge is still in the history, and a new commit undoes it.
     assert_eq!(repo.git(&["rev-list", "--count", &format!("{}..main", text(&merged["commit"]))]), "1");
@@ -62,7 +68,10 @@ fn what_is_refuted_after_the_merge_moves_the_baseline_back() {
 
 #[test]
 fn the_oracle_can_be_asked_again_and_a_rollback_needs_somewhere_to_go() {
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n");
+    let repo = Repo::oracle(
+        &[("check.sh", "echo 'ok 1 - works'\n")],
+        "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n",
+    );
     assert_eq!(repo.temsel(&["observe"]).code, 2, "no probes");
     let seen = repo.ok(&["observe", "--oracle"]);
     assert_eq!(seen["claims"][0]["property"], "drift:check:test");

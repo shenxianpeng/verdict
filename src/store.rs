@@ -17,8 +17,21 @@ pub struct Store {
 impl Store {
     /// The store of the repository that `from` is in.
     pub fn open(from: &Path) -> Result<Self> {
-        let here = Git::at(from);
-        let common = here.common_dir().context("temsel works in a git repository")?;
+        let common = match Git::at(from).common_dir() {
+            Ok(common) => common,
+            // A fork whose files a restart took away is still inside its store.
+            Err(error) => from
+                .canonicalize()
+                .ok()
+                .and_then(|from| {
+                    from.ancestors()
+                        .find(|dir| dir.ends_with("temsel/forks"))
+                        .and_then(|forks| Some(forks.parent()?.parent()?.to_path_buf()))
+                })
+                .filter(|common| common.join("temsel/objects").is_dir())
+                .ok_or(error)
+                .context("temsel works in a git repository")?,
+        };
         let dir = common.join("temsel");
         if !dir.join("objects").is_dir() {
             bail!("no temsel here yet: run `temsel init`");
@@ -27,7 +40,8 @@ impl Store {
     }
 
     pub fn init(from: &Path) -> Result<Self> {
-        let common = Git::at(from).common_dir().context("temsel works in a git repository: run `git init` first")?;
+        let common =
+            Git::at(from).common_dir().context("temsel works in a git repository: run `git init` first")?;
         let dir = common.join("temsel");
         for part in ["objects", "logs", "index", "refs", "warm", "forks", "tmp"] {
             fs::create_dir_all(dir.join(part))?;
@@ -125,14 +139,6 @@ impl Store {
         Ok(file.write_all(format!("{id}\n").as_bytes())?)
     }
 
-    pub fn names(&self, index: &str) -> Vec<String> {
-        let mut all: Vec<String> = fs::read_dir(self.dir.join("index").join(index))
-            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
-            .unwrap_or_default();
-        all.sort();
-        all
-    }
-
     pub fn read_ref(&self, name: &str) -> Option<String> {
         let text = fs::read_to_string(self.dir.join("refs").join(name)).ok()?;
         Some(text.trim().to_string()).filter(|t| !t.is_empty())
@@ -151,7 +157,9 @@ impl Store {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(25));
                 }
-                Err(error) => bail!("{name} is locked ({error}); if no temsel is running, delete {}", lock.display()),
+                Err(error) => {
+                    bail!("{name} is locked ({error}); if no temsel is running, delete {}", lock.display())
+                }
             }
         };
         let result = (|| {
@@ -162,9 +170,18 @@ impl Store {
                 }
             }
             write_whole(&path, format!("{to}\n").as_bytes())?;
-            let mut log = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("refs").join(format!("{name}.log")))?;
+            let mut log = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join("refs").join(format!("{name}.log")))?;
             // A pointer's value may be two words; in the log they are joined, so that a line still has four parts.
-            let line = format!("{} {} {} {}\n", object::now(), now.as_deref().unwrap_or("-").replace(' ', "+"), to.replace(' ', "+"), why.replace('\n', " "));
+            let line = format!(
+                "{} {} {} {}\n",
+                object::now(),
+                now.as_deref().unwrap_or("-").replace(' ', "+"),
+                to.replace(' ', "+"),
+                why.replace('\n', " ")
+            );
             Ok(log.write_all(line.as_bytes())?)
         })();
         let _ = fs::remove_file(&lock);
@@ -177,7 +194,12 @@ impl Store {
         text.lines()
             .filter_map(|line| {
                 let mut parts = line.splitn(4, ' ');
-                Some((parts.next()?.parse().ok()?, parts.next()?.to_string(), parts.next()?.to_string(), parts.next().unwrap_or("").to_string()))
+                Some((
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.to_string(),
+                    parts.next()?.to_string(),
+                    parts.next().unwrap_or("").to_string(),
+                ))
             })
             .collect()
     }
@@ -185,7 +207,11 @@ impl Store {
 
 /// The directory to run git in for a repository whose shared directory is `common`.
 fn repo_dir(common: &Path) -> PathBuf {
-    if common.file_name().is_some_and(|name| name == ".git") { common.parent().unwrap().to_path_buf() } else { common.to_path_buf() }
+    if common.file_name().is_some_and(|name| name == ".git") {
+        common.parent().unwrap().to_path_buf()
+    } else {
+        common.to_path_buf()
+    }
 }
 
 /// Written beside and renamed, so that a reader never sees half of it.

@@ -28,11 +28,19 @@ struct Objection {
 const MOST: usize = 5;
 
 fn safe(path: &str) -> bool {
-    !path.is_empty() && Path::new(path).components().all(|part| matches!(part, Component::Normal(_))) && !path.starts_with(".git/")
+    !path.is_empty()
+        && Path::new(path).components().all(|part| matches!(part, Component::Normal(_)))
+        && !path.starts_with(".git/")
 }
 
 /// Runs an objection's command with its files in place, and puts the directory back as it was.
-fn attempt(session: &Session, dir: &Path, objection: &Objection, tree: &str, name: &str) -> Result<crate::exam::Found> {
+fn attempt(
+    session: &Session,
+    dir: &Path,
+    objection: &Objection,
+    tree: &str,
+    name: &str,
+) -> Result<crate::exam::Found> {
     let mut before = Vec::new();
     for (path, text) in &objection.files {
         let full = dir.join(path);
@@ -53,7 +61,10 @@ fn attempt(session: &Session, dir: &Path, objection: &Objection, tree: &str, nam
     }
     let ran = ran?;
     let property = format!("falsifier:{name}");
-    let key = object::hash(format!("{property} {tree} {} {}", objection.run, serde_json::to_string(&objection.files)?).as_bytes());
+    let key = object::hash(
+        format!("{property} {tree} {} {}", objection.run, serde_json::to_string(&objection.files)?)
+            .as_bytes(),
+    );
     session.examiner.keep(Evidence {
         key,
         property,
@@ -64,6 +75,8 @@ fn attempt(session: &Session, dir: &Path, objection: &Objection, tree: &str, nam
         ms: ran.ms,
         passed: ran.exit == Some(0),
         watched: ran.watched,
+        opens: ran.opens,
+        hidden: ran.hidden,
         egress: ran.egress.clone(),
         secrets: ran.secrets.clone(),
         log: session.store.put_log(&ran.output)?,
@@ -79,7 +92,10 @@ pub fn rule_on_falsifiers(session: &mut Session, dir: &Path, tree: &str, goal: &
         let out = session.store.tmp().join(format!("objections-{}-{}", falsifier.name, std::process::id()));
         let diff = session.store.tmp().join(format!("diff-{}-{}", falsifier.name, std::process::id()));
         let _ = std::fs::remove_file(&out);
-        std::fs::write(&diff, session.store.git.run(["diff-tree", "-r", "-p", &session.baseline.tree, tree])?)?;
+        std::fs::write(
+            &diff,
+            session.store.git.run(["diff-tree", "-r", "-p", &session.baseline.tree, tree])?,
+        )?;
         let more = [
             ("TEMSEL_BASELINE".to_string(), base.to_string_lossy().to_string()),
             ("TEMSEL_CHANGE".to_string(), dir.to_string_lossy().to_string()),
@@ -87,22 +103,44 @@ pub fn rule_on_falsifiers(session: &mut Session, dir: &Path, tree: &str, goal: &
             ("TEMSEL_GOAL".to_string(), goal.to_string()),
             ("TEMSEL_OBJECTIONS".to_string(), out.to_string_lossy().to_string()),
         ];
-        let ran = crate::run::run_trusted(dir, &falsifier.run, Duration::from_secs(falsifier.timeout), &session.config.env, &more)?;
+        let ran = crate::run::run_trusted(
+            dir,
+            &falsifier.run,
+            Duration::from_secs(falsifier.timeout),
+            &session.config.env,
+            &more,
+        )?;
         let said = std::fs::read_to_string(&out).unwrap_or_default();
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&diff);
         if ran.exit != Some(0) {
             let log = session.store.put_log(&ran.output)?;
-            session.rule(&property, Status::Unknown, "did-not-run", format!("`{}` {}; its output is log {}", falsifier.run, ran.exit.map_or("did not end".to_string(), |c| format!("exits with {c}")), object::short(&log)));
+            session.rule(
+                &property,
+                Status::Unknown,
+                "did-not-run",
+                format!(
+                    "`{}` {}; its output is log {}",
+                    falsifier.run,
+                    ran.exit.map_or("did not end".to_string(), |c| format!("exits with {c}")),
+                    object::short(&log)
+                ),
+            );
             continue;
         }
         // One objection on each line. A line that is not one is not an objection.
-        let objections: Vec<Objection> = said.lines().filter_map(|line| serde_json::from_str(line).ok()).filter(|o: &Objection| !o.run.trim().is_empty() && o.files.keys().all(|p| safe(p))).take(MOST).collect();
+        let objections: Vec<Objection> = said
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|o: &Objection| !o.run.trim().is_empty() && o.files.keys().all(|p| safe(p)))
+            .take(MOST)
+            .collect();
         let mut stands = Vec::new();
         let mut evidence = Vec::new();
         for objection in &objections {
             // It must hold where the code was good, or it is an objection to the baseline, not to the change.
-            let on_base = attempt(session, &base, objection, &session.baseline.tree.clone(), &falsifier.name)?;
+            let on_base =
+                attempt(session, &base, objection, &session.baseline.tree.clone(), &falsifier.name)?;
             if !on_base.evidence.passed {
                 continue;
             }
@@ -116,17 +154,46 @@ pub fn rule_on_falsifiers(session: &mut Session, dir: &Path, tree: &str, goal: &
                 continue;
             }
             let output = String::from_utf8_lossy(&session.store.log(&on_change.evidence.log)?).to_string();
-            let tail = output.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-            stands.push(Failure { test: if objection.why.is_empty() { objection.run.clone() } else { objection.why.clone() }, message: tail, repro: objection.run.clone(), ..Default::default() });
+            let tail = output
+                .lines()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            stands.push(Failure {
+                test: if objection.why.is_empty() { objection.run.clone() } else { objection.why.clone() },
+                message: tail,
+                repro: objection.run.clone(),
+                ..Default::default()
+            });
             evidence.extend([on_change.id, on_base.id]);
         }
         if stands.is_empty() {
-            session.rule(&property, Status::Holds, "", format!("{} objections, and none stood", objections.len()));
+            session.rule(
+                &property,
+                Status::Holds,
+                "",
+                format!("{} objections, and none stood", objections.len()),
+            );
         } else {
             for failure in &stands {
-                session.next.push(format!("{} found: {} (see it: {})", falsifier.name, failure.test, failure.repro));
+                session
+                    .next
+                    .push(format!("{} found: {} (see it: {})", falsifier.name, failure.test, failure.repro));
             }
-            let ruling = session.rule(&property, Status::Refuted, "objection-stands", format!("{} of {} objections pass on the baseline and fail on the change", stands.len(), objections.len()));
+            let ruling = session.rule(
+                &property,
+                Status::Refuted,
+                "objection-stands",
+                format!(
+                    "{} of {} objections pass on the baseline and fail on the change",
+                    stands.len(),
+                    objections.len()
+                ),
+            );
             ruling.failures = stands;
             ruling.evidence = evidence;
         }

@@ -36,15 +36,23 @@ pub struct Found {
 
 impl Examiner<'_> {
     /// The name of a question: what is run, on which files, in which environment.
-    pub fn key(&self, property: &str, spec: &serde_json::Value, tree: &str, env: &str, inputs: &[String]) -> Result<String> {
+    pub fn key(
+        &self,
+        property: &str,
+        spec: &serde_json::Value,
+        tree: &str,
+        env: &str,
+        inputs: &[String],
+    ) -> Result<String> {
         let files = if inputs.is_empty() {
             json!(tree)
         } else {
             let globs = Globs::new(inputs)?;
-            let files: BTreeMap<String, String> = self.store.git.files(tree)?.into_iter().filter(|(path, _)| globs.matches(path)).collect();
+            let files: BTreeMap<String, String> =
+                self.store.git.files(tree)?.into_iter().filter(|(path, _)| globs.matches(path)).collect();
             json!(object::hash(&serde_json::to_vec(&files)?))
         };
-        let question = json!({"property": property, "spec": spec, "files": files, "env": env, "network": self.config.env.network});
+        let question = json!({"property": property, "spec": spec, "files": files, "env": env, "network": self.config.env.network, "opens": self.config.env.watch_files, "secret_files": self.config.env.secret_files});
         Ok(object::hash(&serde_json::to_vec(&question)?))
     }
 
@@ -127,7 +135,10 @@ impl Examiner<'_> {
         let mut flaky = Vec::new();
         if !passed && !ran.timed_out && failures.len() <= 3 {
             for failure in &failures {
-                if failure.repro.is_empty() || failure.repro == check.run || !parsed.tests.contains_key(&failure.test) {
+                if failure.repro.is_empty()
+                    || failure.repro == check.run
+                    || !parsed.tests.contains_key(&failure.test)
+                {
                     continue;
                 }
                 let again = self.run(dir, &failure.repro, check.timeout)?;
@@ -150,6 +161,8 @@ impl Examiner<'_> {
             failures,
             flaky,
             watched: ran.watched,
+            opens: ran.opens,
+            hidden: ran.hidden,
             egress: ran.egress,
             secrets: ran.secrets,
             log: self.store.put_log(&ran.output)?,

@@ -6,12 +6,17 @@ use std::path::Path;
 /// The oracle only tests small numbers. The falsifier is a stand-in for a
 /// model or a fuzzer: a script that writes down what else it would try.
 fn oracle(falsifier: &str) -> String {
-    format!("[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n\n[[falsifier]]\nname = \"prober\"\nrun = \"sh {falsifier}\"\n")
+    format!(
+        "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n\n[[falsifier]]\nname = \"prober\"\nrun = \"sh {falsifier}\"\n"
+    )
 }
 
 const FILES: [(&str, &str); 3] = [
     ("lib.sh", "double() { echo $(($1 * 2)); }\n"),
-    ("check.sh", ". ./lib.sh\n[ \"$(double 2)\" = 4 ] && echo 'ok 1 - doubles' || { echo 'not ok 1 - doubles'; exit 1; }\n"),
+    (
+        "check.sh",
+        ". ./lib.sh\n[ \"$(double 2)\" = 4 ] && echo 'ok 1 - doubles' || { echo 'not ok 1 - doubles'; exit 1; }\n",
+    ),
     (
         "probe.sh",
         r#"cat > "$TEMSEL_OBJECTIONS" <<'END'
@@ -31,7 +36,12 @@ fn verdict(repo: &Repo, fork: &Path) -> Value {
 }
 
 fn ruling<'a>(verdict: &'a Value, property: &str) -> &'a Value {
-    verdict["rulings"].as_array().unwrap().iter().find(|r| r["property"] == property).unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
+    verdict["rulings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["property"] == property)
+        .unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
 }
 
 #[test]
@@ -48,7 +58,10 @@ fn an_objection_counts_only_as_a_command_that_fails_on_the_change() {
     assert_eq!(found["detail"], "1 of 3 objections pass on the baseline and fail on the change");
     assert_eq!(found["failures"][0]["test"], "double 3 is no longer 6");
     assert_eq!(found["failures"][0]["repro"], "sh extra.sh");
-    assert!(!wrong.join("extra.sh").exists() && !repo.root.join("extra.sh").exists(), "its files are gone again");
+    assert!(
+        !wrong.join("extra.sh").exists() && !repo.root.join("extra.sh").exists(),
+        "its files are gone again"
+    );
 
     // The same objections against a change that is right: none stands, and that is all a falsifier can say.
     let right = repo.fork("right");

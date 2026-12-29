@@ -104,21 +104,19 @@ pub fn list(store: &Store) -> Vec<Fork> {
         })
         .unwrap_or_default();
     all.sort_by(|a, b| (a.at, &a.name).cmp(&(b.at, &b.name)));
+    for fork in &all {
+        let _ = mount_again(store, fork);
+    }
     all
-}
-
-pub fn find(store: &Store, name: &str) -> Result<Fork> {
-    let fork: Fork = serde_json::from_slice(&fs::read(meta(store, name)).map_err(|_| anyhow!("no fork named {name}"))?)?;
-    mount_again(store, &fork)?;
-    Ok(fork)
 }
 
 /// The fork that a directory is in.
 pub fn here(store: &Store, dir: &Path) -> Result<Fork> {
+    // Listing them mounts again what a restart took away, so that comes first.
+    let all = list(store);
     let root = Git::at(dir).root()?;
     let root = root.canonicalize().unwrap_or(root);
-    list(store)
-        .into_iter()
+    all.into_iter()
         .find(|fork| fork.path.canonicalize().is_ok_and(|path| path == root))
         .ok_or_else(|| anyhow!("{} is not a fork: make one with `temsel fork`", root.display()))
 }
@@ -127,7 +125,14 @@ fn meta(store: &Store, name: &str) -> PathBuf {
     store.dir.join("forks").join(format!("{name}.json"))
 }
 
-pub fn create(store: &Store, baseline: &Baseline, name: Option<&str>, at: Option<&Path>, intent: Option<String>, author: &str) -> Result<Fork> {
+pub fn create(
+    store: &Store,
+    baseline: &Baseline,
+    name: Option<&str>,
+    at: Option<&Path>,
+    intent: Option<String>,
+    author: &str,
+) -> Result<Fork> {
     let name = match name {
         Some(name) => name.to_string(),
         None => (1..).map(|n| format!("f{n}")).find(|name| !meta(store, name).exists()).unwrap(),
@@ -168,7 +173,16 @@ pub fn create(store: &Store, baseline: &Baseline, name: Option<&str>, at: Option
     let git = Git::at(&path);
     git.run(["read-tree", &baseline.tree])?;
     // Files were copied with their times, so this only looks at them and reads none.
-    git.run(["-c", "core.checkStat=minimal", "-c", "core.trustctime=false", "update-index", "-q", "--refresh"]).ok();
+    git.run([
+        "-c",
+        "core.checkStat=minimal",
+        "-c",
+        "core.trustctime=false",
+        "update-index",
+        "-q",
+        "--refresh",
+    ])
+    .ok();
 
     let fork = Fork {
         name: name.clone(),
@@ -187,7 +201,8 @@ pub fn create(store: &Store, baseline: &Baseline, name: Option<&str>, at: Option
 }
 
 pub fn drop(store: &Store, name: &str) -> Result<()> {
-    let fork: Fork = serde_json::from_slice(&fs::read(meta(store, name)).map_err(|_| anyhow!("no fork named {name}"))?)?;
+    let fork: Fork =
+        serde_json::from_slice(&fs::read(meta(store, name)).map_err(|_| anyhow!("no fork named {name}"))?)?;
     remove_dirs(store, name, &fork.path)?;
     fs::remove_file(meta(store, name))?;
     Ok(())
@@ -228,12 +243,21 @@ fn fill(store: &Store, name: &str, warm: &Path, path: &Path) -> Result<&'static 
 /// After a restart the overlay of a fork is gone, and what the author wrote is
 /// still in its upper layer.
 fn mount_again(store: &Store, fork: &Fork) -> Result<()> {
-    if fork.method != "overlay" || fork.path.join(".git").exists() {
+    use std::os::unix::fs::MetadataExt;
+    // What is mounted is on a device of its own.
+    let device = |path: &Path| fs::metadata(path).map(|meta| meta.dev()).ok();
+    let mounted = fork.path.parent().is_some_and(|parent| device(&fork.path) != device(parent));
+    if fork.method != "overlay" || mounted || !fork.path.is_dir() {
         return Ok(());
     }
     let warm = warm_dir(store, &fork.base_tree);
     overlay(&warm, &layer(store, &fork.name, "upper"), &layer(store, &fork.name, "work"), &fork.path)
-        .with_context(|| format!("the fork {} cannot be mounted again", fork.name))
+        .with_context(|| format!("the fork {} cannot be mounted again", fork.name))?;
+    eprintln!(
+        "the fork {} was mounted again; a shell that is inside it sees its files after `cd .`",
+        fork.name
+    );
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -255,7 +279,8 @@ fn overlay(lower: &Path, upper: &Path, work: &Path, at: &Path) -> Result<()> {
     fs::create_dir_all(work)?;
     let c = |bytes: &[u8]| std::ffi::CString::new(bytes).unwrap();
     let (kind, target, options) = (c(b"overlay"), c(at.as_os_str().as_bytes()), c(&options));
-    let result = unsafe { libc::mount(kind.as_ptr(), target.as_ptr(), kind.as_ptr(), 0, options.as_ptr().cast()) };
+    let result =
+        unsafe { libc::mount(kind.as_ptr(), target.as_ptr(), kind.as_ptr(), 0, options.as_ptr().cast()) };
     if result != 0 {
         bail!("mount: {}", std::io::Error::last_os_error());
     }
@@ -284,7 +309,9 @@ fn unmount(_path: &Path) {}
 pub fn copy_tree(from: &Path, to: &Path, skip: Option<&str>) -> Result<&'static str> {
     fs::create_dir_all(to)?;
     #[cfg(target_os = "macos")]
-    if std::env::var("TEMSEL_FORK").map_or(true, |wish| wish.is_empty() || wish == "clone") && clone_entries(from, to, skip).is_ok() {
+    if std::env::var("TEMSEL_FORK").map_or(true, |wish| wish.is_empty() || wish == "clone")
+        && clone_entries(from, to, skip).is_ok()
+    {
         return Ok("clone");
     }
     let mut files = Vec::new();
@@ -317,11 +344,23 @@ pub fn copy_tree(from: &Path, to: &Path, skip: Option<&str>) -> Result<&'static 
     for dir in dirs.iter().rev() {
         keep_times(&from.join(dir), &to.join(dir));
     }
-    Ok(if shared.load(std::sync::atomic::Ordering::Relaxed) && !files.is_empty() { "reflink" } else { "copy" })
+    Ok(if shared.load(std::sync::atomic::Ordering::Relaxed) && !files.is_empty() {
+        "reflink"
+    } else {
+        "copy"
+    })
 }
 
-fn walk(root: &Path, at: &Path, skip: Option<&str>, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(root.join(at)).with_context(|| format!("reading {}", root.join(at).display()))? {
+fn walk(
+    root: &Path,
+    at: &Path,
+    skip: Option<&str>,
+    dirs: &mut Vec<PathBuf>,
+    files: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for entry in
+        fs::read_dir(root.join(at)).with_context(|| format!("reading {}", root.join(at).display()))?
+    {
         let entry = entry?;
         if at.as_os_str().is_empty() && skip.is_some_and(|skip| entry.file_name() == skip) {
             continue;

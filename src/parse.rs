@@ -44,11 +44,24 @@ pub fn parse(format: &str, run: &str, output: &str, root: &Path) -> Parsed {
         _ => {
             if output.contains("\ntest result: ") || output.contains("\nrunning 0 tests") {
                 cargo(run, output)
-            } else if output.contains("short test summary info") || output.contains(" passed in ") || output.contains(" failed in ") || output.contains("::") && output.contains(" PASSED") {
+            } else if output.contains("short test summary info")
+                || output.contains(" passed in ")
+                || output.contains(" failed in ")
+                || output.contains("::") && output.contains(" PASSED")
+            {
                 pytest(run, output)
-            } else if output.contains("--- PASS: ") || output.contains("--- FAIL: ") || output.contains("{\"Time\":") || output.contains("{\"Action\":") {
+            } else if output.contains("--- PASS: ")
+                || output.contains("--- FAIL: ")
+                || output.contains("{\"Time\":")
+                || output.contains("{\"Action\":")
+            {
                 go(output)
-            } else if output.lines().any(|l| l.starts_with("1..") || l.starts_with("TAP version") || l.starts_with("not ok ") || l.starts_with("ok 1")) {
+            } else if output.lines().any(|l| {
+                l.starts_with("1..")
+                    || l.starts_with("TAP version")
+                    || l.starts_with("not ok ")
+                    || l.starts_with("ok 1")
+            }) {
                 tap(output)
             } else {
                 Parsed::default()
@@ -65,7 +78,8 @@ pub fn parse(format: &str, run: &str, output: &str, root: &Path) -> Parsed {
 pub fn unnamed_failure(name: &str, run: &str, output: &str) -> Failure {
     let lines: Vec<&str> = output.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     // A compiler says `error`, and where; otherwise the end of the output is the best guess.
-    let at = lines.iter().position(|l| l.starts_with("error") || l.contains(": error") || l.contains("Error:"));
+    let at =
+        lines.iter().position(|l| l.starts_with("error") || l.contains(": error") || l.contains("Error:"));
     let message = match at {
         Some(at) => lines[at..].iter().take(4).copied().collect::<Vec<_>>().join("\n"),
         None => lines.iter().rev().take(4).rev().copied().collect::<Vec<_>>().join("\n"),
@@ -88,11 +102,15 @@ fn shorten(text: &str, most: usize) -> String {
 
 /// The first `path:line` in a line of text.
 fn place(text: &str) -> Option<(String, u32)> {
-    for word in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | '[' | ']')) {
+    for word in
+        text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | '\'' | ',' | '[' | ']'))
+    {
         let word = word.trim_start_matches("-->").trim_end_matches(':');
         let mut parts = word.split(':');
         let (Some(file), Some(line)) = (parts.next(), parts.next()) else { continue };
-        let looks_like_a_file = file.contains('.') && !file.starts_with("http") && file.chars().all(|c| c.is_alphanumeric() || "._-/\\+@".contains(c));
+        let looks_like_a_file = file.contains('.')
+            && !file.starts_with("http")
+            && file.chars().all(|c| c.is_alphanumeric() || "._-/\\+@".contains(c));
         if let (true, Ok(line)) = (looks_like_a_file && !file.ends_with('.'), line.parse::<u32>()) {
             return Some((file.to_string(), line));
         }
@@ -112,7 +130,12 @@ fn cargo(run: &str, output: &str) -> Parsed {
     let mut parsed = Parsed::default();
     // `cargo test` and its options, without what is passed on to the tests.
     let head = run.split(" -- ").next().unwrap_or(run).trim();
-    let head = if head.starts_with("cargo") && !head.contains("&&") && !head.contains(';') && !head.contains('|') { head } else { "cargo test" };
+    let head =
+        if head.starts_with("cargo") && !head.contains("&&") && !head.contains(';') && !head.contains('|') {
+            head
+        } else {
+            "cargo test"
+        };
     // (how a test is named here, the option that selects its binary, its own name)
     let mut target = (String::new(), String::new());
     let mut raw: BTreeMap<String, (String, String)> = BTreeMap::new();
@@ -123,7 +146,8 @@ fn cargo(run: &str, output: &str) -> Parsed {
         if let Some(rest) = trimmed.strip_prefix("Running ") {
             let path = rest.split(" (").next().unwrap_or("").trim();
             let path = path.strip_prefix("unittests ").unwrap_or(path);
-            let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let stem =
+                Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             target = if path.starts_with("tests/") || path.contains("/tests/") {
                 (format!("{stem}::"), format!("--test {stem}"))
             } else if path.ends_with("lib.rs") {
@@ -170,7 +194,13 @@ fn cargo(run: &str, output: &str) -> Parsed {
         if line == "failures:" || line.starts_with("test result: ") {
             detail = None;
         }
-        if line.starts_with("error") && (line.contains("could not compile") || line.starts_with("error[") || line.starts_with("error: ")) && !line.contains("test failed") && parsed.tests.is_empty() {
+        if line.starts_with("error")
+            && (line.contains("could not compile")
+                || line.starts_with("error[")
+                || line.starts_with("error: "))
+            && !line.contains("test failed")
+            && parsed.tests.is_empty()
+        {
             built = false;
         }
         if let Some(test) = &detail {
@@ -180,7 +210,10 @@ fn cargo(run: &str, output: &str) -> Parsed {
                 if let Some((file, line_number)) = place(rest) {
                     (failure.file, failure.line) = (file, line_number);
                 }
-            } else if !line.starts_with("note: run with") && !line.starts_with("stack backtrace") && !line.trim().is_empty() {
+            } else if !line.starts_with("note: run with")
+                && !line.starts_with("stack backtrace")
+                && !line.trim().is_empty()
+            {
                 if !failure.message.is_empty() {
                     failure.message.push('\n');
                 }
@@ -190,7 +223,11 @@ fn cargo(run: &str, output: &str) -> Parsed {
     }
     for failure in &mut parsed.failures {
         if let Some((option, name)) = raw.get(&failure.test) {
-            failure.repro = if option == "--doc" { format!("{head} --doc -- {}", quote(name)) } else { format!("{head} {option} -- --exact {}", quote(name)) };
+            failure.repro = if option == "--doc" {
+                format!("{head} --doc -- {}", quote(name))
+            } else {
+                format!("{head} {option} -- --exact {}", quote(name))
+            };
         }
     }
     let _ = built;
@@ -221,7 +258,11 @@ fn pytest(run: &str, output: &str) -> Parsed {
             }
             continue;
         }
-        if !line.starts_with(' ') && line.split_whitespace().count() >= 3 && line.contains(" passed") && line.contains(" in ") {
+        if !line.starts_with(' ')
+            && line.split_whitespace().count() >= 3
+            && line.contains(" passed")
+            && line.contains(" in ")
+        {
             let words: Vec<&str> = line.split_whitespace().collect();
             if let Some(at) = words.iter().position(|w| w.trim_end_matches(',') == "passed") {
                 parsed.count = at.checked_sub(1).and_then(|n| words[n].parse().ok()).unwrap_or(parsed.count);
@@ -229,7 +270,13 @@ fn pytest(run: &str, output: &str) -> Parsed {
         }
         // The short summary of `-rA`.
         let mut summary = false;
-        for (word, outcome) in [("PASSED ", Outcome::Pass), ("FAILED ", Outcome::Fail), ("ERROR ", Outcome::Fail), ("XPASS ", Outcome::Pass), ("XFAIL ", Outcome::Skip)] {
+        for (word, outcome) in [
+            ("PASSED ", Outcome::Pass),
+            ("FAILED ", Outcome::Fail),
+            ("ERROR ", Outcome::Fail),
+            ("XPASS ", Outcome::Pass),
+            ("XFAIL ", Outcome::Skip),
+        ] {
             if let Some(rest) = line.strip_prefix(word) {
                 let (id, message) = rest.split_once(" - ").unwrap_or((rest, ""));
                 let id = id.trim();
@@ -287,8 +334,12 @@ fn pytest(run: &str, output: &str) -> Parsed {
         let plain = dotted.split('[').next().unwrap_or("").to_string();
         let file = failure.test.split("::").next().unwrap_or("");
         // The last place in the test's own file is the assertion; before it come the helpers it called.
-        let found = places.iter().rev().find(|(section, at, _)| (section == &dotted || section == &plain) && at == file);
-        let found = found.or_else(|| places.iter().rev().find(|(section, _, _)| section == &dotted || section == &plain));
+        let found = places
+            .iter()
+            .rev()
+            .find(|(section, at, _)| (section == &dotted || section == &plain) && at == file);
+        let found = found
+            .or_else(|| places.iter().rev().find(|(section, _, _)| section == &dotted || section == &plain));
         if let Some((_, file, line)) = found {
             (failure.file, failure.line) = (file.clone(), *line);
         } else if failure.test.contains(".py") {
@@ -305,7 +356,9 @@ fn go(output: &str) -> Parsed {
         let mut said: BTreeMap<String, String> = BTreeMap::new();
         for line in output.lines() {
             let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            let (Some(action), Some(test)) = (event["Action"].as_str(), event["Test"].as_str()) else { continue };
+            let (Some(action), Some(test)) = (event["Action"].as_str(), event["Test"].as_str()) else {
+                continue;
+            };
             let package = event["Package"].as_str().unwrap_or("");
             let name = format!("{package}::{test}");
             match action {
@@ -345,7 +398,9 @@ fn go(output: &str) -> Parsed {
             continue;
         }
         let mut result = None;
-        for (word, outcome) in [("--- PASS: ", Outcome::Pass), ("--- FAIL: ", Outcome::Fail), ("--- SKIP: ", Outcome::Skip)] {
+        for (word, outcome) in
+            [("--- PASS: ", Outcome::Pass), ("--- FAIL: ", Outcome::Fail), ("--- SKIP: ", Outcome::Skip)]
+        {
             if let Some(rest) = trimmed.strip_prefix(word) {
                 result = Some((rest.split(" (").next().unwrap_or(rest).trim().to_string(), outcome));
             }
@@ -356,7 +411,10 @@ fn go(output: &str) -> Parsed {
             current = Some(waiting.len() - 1);
             continue;
         }
-        let package = line.strip_prefix("ok  \t").or_else(|| line.strip_prefix("FAIL\t")).or_else(|| line.strip_prefix("ok\t"));
+        let package = line
+            .strip_prefix("ok  \t")
+            .or_else(|| line.strip_prefix("FAIL\t"))
+            .or_else(|| line.strip_prefix("ok\t"));
         if let Some(rest) = package {
             let package = rest.split('\t').next().unwrap_or("").trim().to_string();
             flush(&mut waiting, &package, &mut parsed);
@@ -366,7 +424,9 @@ fn go(output: &str) -> Parsed {
         if line.starts_with("    ") {
             match current {
                 Some(at) => waiting[at].2.push_str(&format!("{line}\n")),
-                None if !running.is_empty() => early.entry(running.clone()).or_default().push_str(&format!("{line}\n")),
+                None if !running.is_empty() => {
+                    early.entry(running.clone()).or_default().push_str(&format!("{line}\n"))
+                }
                 None => {}
             }
         }
@@ -376,13 +436,21 @@ fn go(output: &str) -> Parsed {
 }
 
 fn go_failure(failure: &mut Failure, package: &str, test: &str, text: &str) {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("--- ") && !l.starts_with("=== ")).collect();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("--- ") && !l.starts_with("=== "))
+        .collect();
     failure.message = lines.join("\n");
     if let Some((file, line)) = lines.iter().find_map(|l| place(l)) {
         (failure.file, failure.line) = (file, line);
     }
     let top = test.split('/').next().unwrap_or(test);
-    failure.repro = format!("go test {} -run {}", if package.is_empty() { "./..." } else { package }, quote(&format!("^{top}$")));
+    failure.repro = format!(
+        "go test {} -run {}",
+        if package.is_empty() { "./..." } else { package },
+        quote(&format!("^{top}$"))
+    );
 }
 
 fn tap(output: &str) -> Parsed {
@@ -410,7 +478,8 @@ fn tap(output: &str) -> Parsed {
             }
         };
         failed = None;
-        let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().trim_start_matches("- ");
+        let rest =
+            rest.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().trim_start_matches("- ");
         let (name, directive) = rest.split_once(" # ").unwrap_or((rest, ""));
         let directive = directive.to_ascii_uppercase();
         let name = name.trim();
@@ -434,7 +503,9 @@ fn junit_files(path: &str, root: &Path) -> Parsed {
     let mut files = Vec::new();
     if path.is_dir() {
         if let Ok(entries) = std::fs::read_dir(&path) {
-            files.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "xml")));
+            files.extend(
+                entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "xml")),
+            );
         }
         files.sort();
     } else {
@@ -563,17 +634,26 @@ FAILED tests/test_calc.py::test_sub - assert 1 == 2
         assert_eq!(parsed.tests["tests/test_calc.py:10 (skipped)"], Outcome::Skip);
         assert_eq!(parsed.count, 2);
         let failure = &parsed.failures[0];
-        assert_eq!((failure.test.as_str(), failure.file.as_str(), failure.line), ("tests/test_calc.py::test_sub", "tests/test_calc.py", 8));
+        assert_eq!(
+            (failure.test.as_str(), failure.file.as_str(), failure.line),
+            ("tests/test_calc.py::test_sub", "tests/test_calc.py", 8)
+        );
         assert_eq!(failure.message, "assert 1 == 2");
         assert_eq!(failure.repro, "python3 -m pytest -q tests/test_calc.py::test_sub");
     }
 
     #[test]
     fn pytest_that_names_no_passing_test_is_still_counted() {
-        let parsed = auto("pytest", "...                                                                      [100%]\n3 passed in 0.01s\n");
+        let parsed = auto(
+            "pytest",
+            "...                                                                      [100%]\n3 passed in 0.01s\n",
+        );
         assert!(parsed.tests.is_empty());
         assert_eq!(parsed.count, 3);
-        let parsed = auto("pytest -v", "tests/test_a.py::test_one PASSED                 [ 50%]\ntests/test_a.py::test_two FAILED                 [100%]\n\n============ 1 failed, 1 passed in 0.01s ============\n");
+        let parsed = auto(
+            "pytest -v",
+            "tests/test_a.py::test_one PASSED                 [ 50%]\ntests/test_a.py::test_two FAILED                 [100%]\n\n============ 1 failed, 1 passed in 0.01s ============\n",
+        );
         assert_eq!(parsed.tests.len(), 2);
         assert_eq!(parsed.failures[0].repro, "pytest -q tests/test_a.py::test_two");
     }
@@ -595,7 +675,10 @@ FAIL\texample.com/other\t0.001s
         assert_eq!(parsed.tests["example.com/calc::TestAdd"], Outcome::Pass);
         assert_eq!(parsed.tests["example.com/calc::TestSub"], Outcome::Fail);
         let failure = &parsed.failures[0];
-        assert_eq!((failure.file.as_str(), failure.line, failure.message.as_str()), ("calc_test.go", 12, "calc_test.go:12: got 1, want 2"));
+        assert_eq!(
+            (failure.file.as_str(), failure.line, failure.message.as_str()),
+            ("calc_test.go", 12, "calc_test.go:12: got 1, want 2")
+        );
         assert_eq!(failure.repro, "go test example.com/calc -run '^TestSub$'");
         assert_eq!(parsed.failures[1].file, "other_test.go");
 
@@ -632,7 +715,8 @@ FAIL\texample.com/other\t0.001s
 
     #[test]
     fn a_failure_that_names_no_test_still_says_where() {
-        let output = "   Compiling x v0.1.0\nerror[E0308]: mismatched types\n --> src/lib.rs:4:5\n  |\n4 |     1u8\n";
+        let output =
+            "   Compiling x v0.1.0\nerror[E0308]: mismatched types\n --> src/lib.rs:4:5\n  |\n4 |     1u8\n";
         let failure = unnamed_failure("test", "cargo test", output);
         assert_eq!((failure.file.as_str(), failure.line), ("src/lib.rs", 4));
         assert!(failure.message.starts_with("error[E0308]: mismatched types"));

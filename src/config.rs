@@ -142,7 +142,11 @@ pub struct Probe {
     pub timeout: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Env {
     /// Commands whose output is part of the environment: `rustc --version`.
@@ -154,12 +158,20 @@ pub struct Env {
     /// Variables that are secrets. A command gets them, and that is noted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
-    /// Files that are secrets, besides the ones Temsel knows of itself (keys in `~/.ssh`, `.env`, …).
+    /// Places of secrets that commands may use, as paths from the root:
+    /// `home/me/.npmrc`. Everything else that Temsel knows as a place of secrets
+    /// (`~/.ssh`, `~/.aws`, its own keys, …) is out of reach on Linux.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_files: Vec<String>,
     /// Addresses that a change may newly reach, as they are noted: `10.0.0.5:5432`, `dns`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<String>,
+    /// Look at every file a command opens, for secrets it should not read. On by
+    /// default. Where a command starts thousands of small programs this costs
+    /// time; without it, secrets are still out of reach on Linux, only attempts
+    /// to read them are no longer noted.
+    #[serde(default = "yes")]
+    pub watch_files: bool,
     /// What is built here still works when its directory is moved. Elsewhere
     /// than on Linux, where every fork is shown to its commands at one path,
     /// only then does a fork start with what the baseline built.
@@ -168,6 +180,12 @@ pub struct Env {
     /// Whether commands have a network at all. Without one, an attempt fails and is noted.
     #[serde(default)]
     pub network: bool,
+}
+
+impl Default for Env {
+    fn default() -> Self {
+        toml::from_str("").expect("an empty table is an environment")
+    }
 }
 
 fn default_files() -> u32 {
@@ -199,7 +217,13 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Policy { allow_files: default_files(), allow_lines: default_lines(), allow_paths: Vec::new(), allow_unwatched: false, owner_intent: false }
+        Policy {
+            allow_files: default_files(),
+            allow_lines: default_lines(),
+            allow_paths: Vec::new(),
+            allow_unwatched: false,
+            owner_intent: false,
+        }
     }
 }
 
@@ -267,7 +291,8 @@ impl Config {
     /// One hash over everything the author must not move: this file and every sealed file.
     pub fn seal(&self, git: &Git, tree: &str) -> Result<String> {
         let sealed = self.sealed()?;
-        let files: BTreeMap<String, String> = git.files(tree)?.into_iter().filter(|(path, _)| sealed.matches(path)).collect();
+        let files: BTreeMap<String, String> =
+            git.files(tree)?.into_iter().filter(|(path, _)| sealed.matches(path)).collect();
         Ok(object::hash(&serde_json::to_vec(&files)?))
     }
 }
@@ -319,7 +344,12 @@ mod tests {
         assert_eq!(config.checks[0].timeout, 600);
         assert_eq!(config.policy.allow_files, 10);
         assert!(Config::parse("[[check]]\nname = \"a b\"\nrun = \"true\"\n").is_err());
-        assert!(Config::parse("[[check]]\nname = \"a\"\nrun = \"true\"\n[[check]]\nname = \"a\"\nrun = \"true\"\n").is_err());
+        assert!(
+            Config::parse(
+                "[[check]]\nname = \"a\"\nrun = \"true\"\n[[check]]\nname = \"a\"\nrun = \"true\"\n"
+            )
+            .is_err()
+        );
         assert!(Config::parse("[[contract]]\nname = \"a\"\n").is_err());
         assert!(Config::parse("[oracle]\nseeled = []\n").is_err());
     }

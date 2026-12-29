@@ -19,13 +19,22 @@ fn contract_evidence(session: &Session, contract: &Contract, dir: &Path, tree: &
     if let Some(found) = session.examiner.known(&key) {
         return Ok(found);
     }
-    let mut evidence = Evidence { key, property, tree: tree.to_string(), env: session.env.clone(), at: object::now(), ..Default::default() };
+    let mut evidence = Evidence {
+        key,
+        property,
+        tree: tree.to_string(),
+        env: session.env.clone(),
+        at: object::now(),
+        ..Default::default()
+    };
     let text = if contract.file.is_empty() {
         let ran = session.examiner.run(dir, &contract.run, contract.timeout)?;
         evidence.run = contract.run.clone();
         evidence.exit = ran.exit;
         evidence.ms = ran.ms;
         evidence.watched = ran.watched;
+        evidence.opens = ran.opens;
+        evidence.hidden = ran.hidden;
         evidence.egress = ran.egress.clone();
         evidence.secrets = ran.secrets.clone();
         evidence.log = session.store.put_log(&ran.output)?;
@@ -36,6 +45,8 @@ fn contract_evidence(session: &Session, contract: &Contract, dir: &Path, tree: &
             Some(bytes) => {
                 // Nothing ran, so there was nothing to watch.
                 evidence.watched = true;
+                evidence.opens = true;
+                evidence.hidden = true;
                 evidence.exit = Some(0);
                 String::from_utf8_lossy(&bytes).to_string()
             }
@@ -46,7 +57,11 @@ fn contract_evidence(session: &Session, contract: &Contract, dir: &Path, tree: &
         }
     };
     evidence.passed = evidence.exit == Some(0);
-    evidence.text = Some(if text.len() > MOST_TEXT { format!("(too long to keep; its hash is {})", object::hash(text.as_bytes())) } else { text });
+    evidence.text = Some(if text.len() > MOST_TEXT {
+        format!("(too long to keep; its hash is {})", object::hash(text.as_bytes()))
+    } else {
+        text
+    });
     session.examiner.keep(evidence)
 }
 
@@ -69,7 +84,13 @@ pub fn rule_on_contracts(session: &mut Session, dir: &Path, tree: &str, may_chan
     for contract in &session.config.contracts.clone() {
         let property = format!("contract:{}", contract.name);
         let base_tree = session.baseline.tree.clone();
-        let before = match session.examiner.known(&session.examiner.key(&property, &json!({"run": contract.run, "file": contract.file}), &base_tree, &session.env, &[])?) {
+        let before = match session.examiner.known(&session.examiner.key(
+            &property,
+            &json!({"run": contract.run, "file": contract.file}),
+            &base_tree,
+            &session.env,
+            &[],
+        )?) {
             Some(found) => found,
             None => {
                 let base = session.base_dir()?;
@@ -80,21 +101,41 @@ pub fn rule_on_contracts(session: &mut Session, dir: &Path, tree: &str, may_chan
         session.now.push(after.clone());
         session.was.push(before.clone());
         let evidence = vec![after.id.clone(), before.id.clone()];
-        let (was, now) = (before.evidence.text.as_deref().unwrap_or(""), after.evidence.text.as_deref().unwrap_or(""));
+        let (was, now) =
+            (before.evidence.text.as_deref().unwrap_or(""), after.evidence.text.as_deref().unwrap_or(""));
         let removed = lines_only_in(was, now);
         let added = lines_only_in(now, was);
-        let show = |mark: &str, lines: &[&str]| lines.iter().take(5).map(|l| format!("{mark}{}", l.trim())).collect::<Vec<_>>().join(" | ");
+        let show = |mark: &str, lines: &[&str]| {
+            lines.iter().take(5).map(|l| format!("{mark}{}", l.trim())).collect::<Vec<_>>().join(" | ")
+        };
         let ruling = if !before.evidence.passed {
-            session.rule(&property, Status::Unknown, "baseline-broken", "the baseline cannot show this interface either")
+            session.rule(
+                &property,
+                Status::Unknown,
+                "baseline-broken",
+                "the baseline cannot show this interface either",
+            )
         } else if !after.evidence.passed {
-            session.next.push(format!("the interface `{}` can no longer be shown: {}", contract.name, after.evidence.run));
-            session.rule(&property, Status::Refuted, "cannot-be-shown", format!("`{}` fails now, and worked on the baseline", after.evidence.run))
+            session.next.push(format!(
+                "the interface `{}` can no longer be shown: {}",
+                contract.name, after.evidence.run
+            ));
+            session.rule(
+                &property,
+                Status::Refuted,
+                "cannot-be-shown",
+                format!("`{}` fails now, and worked on the baseline", after.evidence.run),
+            )
         } else if removed.is_empty() && added.is_empty() {
             session.rule(&property, Status::Holds, "", "")
         } else if removed.is_empty() && contract.mode == "additive" {
             session.rule(&property, Status::Holds, "extended", show("+", &added))
         } else {
-            let detail = [show("-", &removed), show("+", &added)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" | ");
+            let detail = [show("-", &removed), show("+", &added)]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" | ");
             if may_change.contains(&contract.name) {
                 session.rule(&property, Status::Holds, "changed-as-intended", detail)
             } else {
@@ -109,14 +150,24 @@ pub fn rule_on_contracts(session: &mut Session, dir: &Path, tree: &str, may_chan
 
 fn budget_evidence(session: &Session, budget: &Budget, dir: &Path, tree: &str, fresh: bool) -> Result<Found> {
     let property = format!("budget:{}", budget.name);
-    let spec = json!({"run": budget.run, "measure": budget.measure, "runs": budget.runs, "prepare": budget.prepare});
+    let spec =
+        json!({"run": budget.run, "measure": budget.measure, "runs": budget.runs, "prepare": budget.prepare});
     let key = session.examiner.key(&property, &spec, tree, &session.env, &[])?;
     if !fresh {
         if let Some(found) = session.examiner.known(&key) {
             return Ok(found);
         }
     }
-    let mut evidence = Evidence { key, property, tree: tree.to_string(), env: session.env.clone(), run: budget.run.clone(), at: object::now(), exit: Some(0), ..Default::default() };
+    let mut evidence = Evidence {
+        key,
+        property,
+        tree: tree.to_string(),
+        env: session.env.clone(),
+        run: budget.run.clone(),
+        at: object::now(),
+        exit: Some(0),
+        ..Default::default()
+    };
     let mut log = Vec::new();
     if !budget.prepare.is_empty() {
         let ran = session.examiner.run(dir, &budget.prepare, budget.timeout)?;
@@ -133,11 +184,7 @@ fn budget_evidence(session: &Session, budget: &Budget, dir: &Path, tree: &str, f
         log.extend_from_slice(&ran.output);
         evidence.exit = ran.exit;
         evidence.ms += ran.ms;
-        let sample = if budget.measure == "stdout" {
-            last_number(&ran.text())
-        } else {
-            Some(ran.ms as f64)
-        };
+        let sample = if budget.measure == "stdout" { last_number(&ran.text()) } else { Some(ran.ms as f64) };
         match sample {
             Some(sample) if ran.exit == Some(0) => evidence.samples.push(sample),
             _ => evidence.exit = ran.exit.filter(|code| *code != 0).or(Some(-1)),
@@ -150,7 +197,9 @@ fn budget_evidence(session: &Session, budget: &Budget, dir: &Path, tree: &str, f
 
 /// The last number in what a command printed.
 pub fn last_number(text: &str) -> Option<f64> {
-    text.split_whitespace().rev().find_map(|word| word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-').parse::<f64>().ok())
+    text.split_whitespace().rev().find_map(|word| {
+        word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-').parse::<f64>().ok()
+    })
 }
 
 pub fn median(samples: &[f64]) -> f64 {
@@ -173,8 +222,13 @@ pub fn rule_on_budgets(session: &mut Session, dir: &Path, tree: &str) -> Result<
         let base_tree = session.baseline.tree.clone();
         let after = budget_evidence(session, budget, dir, tree, false)?;
         let spec = json!({"run": budget.run, "measure": budget.measure, "runs": budget.runs, "prepare": budget.prepare});
-        let known = session.examiner.known(&session.examiner.key(&property, &spec, &base_tree, &session.env, &[])?);
-        let over = |before: &Found| budget.max_regress.is_some_and(|most| growth(median(&before.evidence.samples), median(&after.evidence.samples)) > most);
+        let known =
+            session.examiner.known(&session.examiner.key(&property, &spec, &base_tree, &session.env, &[])?);
+        let over = |before: &Found| {
+            budget.max_regress.is_some_and(|most| {
+                growth(median(&before.evidence.samples), median(&after.evidence.samples)) > most
+            })
+        };
         let before = match known {
             // A number from another hour may be from a machine that was less busy.
             // Before a change is blamed, the baseline is measured again, now.
@@ -193,15 +247,30 @@ pub fn rule_on_budgets(session: &mut Session, dir: &Path, tree: &str) -> Result<
         let detail = format!("{was:.1}{unit} on the baseline, {now:.1}{unit} now ({grew:+.0}%)");
         let ruling = if !after.evidence.passed {
             session.next.push(format!("`{}` must run and give a number", budget.run));
-            session.rule(&property, if before.evidence.passed { Status::Refuted } else { Status::Unknown }, "cannot-be-measured", format!("`{}` fails", budget.run))
+            session.rule(
+                &property,
+                if before.evidence.passed { Status::Refuted } else { Status::Unknown },
+                "cannot-be-measured",
+                format!("`{}` fails", budget.run),
+            )
         } else if budget.max.is_some_and(|most| now > most) {
             session.next.push(format!("`{}` is over its budget: {detail}", budget.name));
-            session.rule(&property, Status::Refuted, "over-budget", format!("{detail}; the most it may be is {}", budget.max.unwrap()))
+            session.rule(
+                &property,
+                Status::Refuted,
+                "over-budget",
+                format!("{detail}; the most it may be is {}", budget.max.unwrap()),
+            )
         } else if !before.evidence.passed {
             session.rule(&property, Status::Unknown, "baseline-broken", "the baseline cannot be measured")
         } else if budget.max_regress.is_some_and(|most| grew > most) {
             session.next.push(format!("`{}` got slower or larger: {detail}", budget.name));
-            session.rule(&property, Status::Refuted, "regressed", format!("{detail}; it may grow by {}%", budget.max_regress.unwrap()))
+            session.rule(
+                &property,
+                Status::Refuted,
+                "regressed",
+                format!("{detail}; it may grow by {}%", budget.max_regress.unwrap()),
+            )
         } else {
             session.rule(&property, Status::Holds, "", detail)
         };
@@ -212,40 +281,98 @@ pub fn rule_on_budgets(session: &mut Session, dir: &Path, tree: &str) -> Result<
 
 /// What the runs on the change reached that the runs on the baseline did not:
 /// addresses outside this machine, and secrets.
+/// A list for people: the first ten, and how many more there are.
+fn some(all: &[String]) -> String {
+    let shown = all.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    if all.len() > 10 { format!("{shown} and {} more", all.len() - 10) } else { shown }
+}
+
 pub fn rule_on_reach(session: &mut Session) {
     if session.now.is_empty() {
         return;
     }
-    let unwatched = session.now.iter().chain(&session.was).any(|found| !found.evidence.watched);
-    if unwatched {
-        let (status, detail) = if session.config.policy.allow_unwatched {
-            (Status::Holds, "not watched, and the policy lets that in")
-        } else {
-            (Status::Unknown, "what the commands connect to and read could not be watched here; verify on Linux, or set allow_unwatched in [policy]")
-        };
-        session.rule("egress", status, "not-watched", detail);
-        session.rule("secrets", status, "not-watched", detail);
+    let runs = || session.now.iter().chain(&session.was);
+    let unwatched = if session.config.policy.allow_unwatched {
+        (Status::Holds, "not watched, and the policy lets that in")
+    } else {
+        (
+            Status::Unknown,
+            "what the commands connect to and read could not be watched here; verify on Linux, or set allow_unwatched in [policy]",
+        )
+    };
+    if runs().any(|found| !found.evidence.watched) {
+        session.rule("egress", unwatched.0, "not-watched", unwatched.1);
+        session.rule("secrets", unwatched.0, "not-watched", unwatched.1);
         return;
     }
-    let all = |runs: &[Found], pick: fn(&Evidence) -> &Vec<String>| -> std::collections::BTreeSet<String> { runs.iter().flat_map(|found| pick(&found.evidence).iter().cloned()).collect() };
+    let opens = runs().all(|found| found.evidence.opens);
+    let hidden = runs().all(|found| found.evidence.hidden);
+    let all = |runs: &[Found], pick: fn(&Evidence) -> &Vec<String>| -> std::collections::BTreeSet<String> {
+        runs.iter().flat_map(|found| pick(&found.evidence).iter().cloned()).collect()
+    };
     let allowed = &session.config.env.egress;
     let before = all(&session.was, |e| &e.egress);
-    let new: Vec<String> = all(&session.now, |e| &e.egress).into_iter().filter(|to| !before.contains(to) && !allowed.contains(to)).collect();
-    let evidence: Vec<String> = session.now.iter().filter(|f| f.evidence.egress.iter().any(|to| new.contains(to))).map(|f| f.id.clone()).collect();
+    let new: Vec<String> = all(&session.now, |e| &e.egress)
+        .into_iter()
+        .filter(|to| !before.contains(to) && !allowed.contains(to))
+        .collect();
+    let evidence: Vec<String> = session
+        .now
+        .iter()
+        .filter(|f| f.evidence.egress.iter().any(|to| new.contains(to)))
+        .map(|f| f.id.clone())
+        .collect();
     if new.is_empty() {
         session.rule("egress", Status::Holds, "", "");
     } else {
-        session.next.push(format!("the change tries to reach {}: take that out, or have an owner add it to [env] egress", new.join(", ")));
-        session.rule("egress", Status::Refuted, "new-egress", format!("tries to reach what the baseline does not: {}", new.join(", "))).evidence = evidence;
+        session.next.push(format!(
+            "the change tries to reach {}: take that out, or have an owner add it to [env] egress",
+            some(&new)
+        ));
+        session
+            .rule(
+                "egress",
+                Status::Refuted,
+                "new-egress",
+                format!("tries to reach what the baseline does not: {}", some(&new)),
+            )
+            .evidence = evidence;
+    }
+    if !opens {
+        // Not every open was looked at. Where secrets were out of reach, none was read all the same.
+        if hidden {
+            session.rule(
+                "secrets",
+                Status::Holds,
+                "out-of-reach",
+                "the places where secrets are kept were hidden from every run",
+            );
+        } else {
+            session.rule("secrets", unwatched.0, "not-watched", unwatched.1);
+        }
+        return;
     }
     let before = all(&session.was, |e| &e.secrets);
-    let new: Vec<String> = all(&session.now, |e| &e.secrets).into_iter().filter(|secret| !before.contains(secret)).collect();
-    let evidence: Vec<String> = session.now.iter().filter(|f| f.evidence.secrets.iter().any(|s| new.contains(s))).map(|f| f.id.clone()).collect();
+    let new: Vec<String> =
+        all(&session.now, |e| &e.secrets).into_iter().filter(|secret| !before.contains(secret)).collect();
+    let evidence: Vec<String> = session
+        .now
+        .iter()
+        .filter(|f| f.evidence.secrets.iter().any(|s| new.contains(s)))
+        .map(|f| f.id.clone())
+        .collect();
     if new.is_empty() {
         session.rule("secrets", Status::Holds, "", "");
     } else {
-        session.next.push(format!("the change reads secrets that the baseline does not: {}", new.join(", ")));
-        session.rule("secrets", Status::Refuted, "new-secrets", format!("reads what the baseline does not: {}", new.join(", "))).evidence = evidence;
+        session.next.push(format!("the change reads secrets that the baseline does not: {}", some(&new)));
+        session
+            .rule(
+                "secrets",
+                Status::Refuted,
+                "new-secrets",
+                format!("reads what the baseline does not: {}", some(&new)),
+            )
+            .evidence = evidence;
     }
 }
 

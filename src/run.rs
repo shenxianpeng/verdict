@@ -16,8 +16,11 @@ pub struct Ran {
     pub ms: u64,
     pub output: Vec<u8>,
     pub timed_out: bool,
-    /// Whether network use and secrets were watched.
+    /// Whether attempts to connect were noted, every opened file was looked at
+    /// for secrets, and the places of secrets were out of reach.
     pub watched: bool,
+    pub opens: bool,
+    pub hidden: bool,
     pub egress: Vec<String>,
     pub secrets: Vec<String>,
 }
@@ -35,19 +38,39 @@ const PASSED: [&str; 9] = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "
 const MOST_OUTPUT: usize = 8 << 20;
 
 /// `at`: the path at which the directory is shown to the command, where the system can do that.
-pub fn run(dir: &Path, at: Option<&Path>, command: &str, timeout: Duration, env: &config::Env) -> Result<Ran> {
+pub fn run(
+    dir: &Path,
+    at: Option<&Path>,
+    command: &str,
+    timeout: Duration,
+    env: &config::Env,
+) -> Result<Ran> {
     run_with(dir, at, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[])
 }
 
 /// For a tool that the owners chose, not for code of a change: it is not
 /// watched, has the network, and gets these variables besides.
-pub fn run_trusted(dir: &Path, command: &str, timeout: Duration, env: &config::Env, more: &[(String, String)]) -> Result<Ran> {
+pub fn run_trusted(
+    dir: &Path,
+    command: &str,
+    timeout: Duration,
+    env: &config::Env,
+    more: &[(String, String)],
+) -> Result<Ran> {
     let mut open = env.clone();
     open.network = true;
     run_with(dir, None, command, timeout, &open, false, more)
 }
 
-fn run_with(dir: &Path, at: Option<&Path>, command: &str, timeout: Duration, env: &config::Env, watching: bool, more: &[(String, String)]) -> Result<Ran> {
+fn run_with(
+    dir: &Path,
+    at: Option<&Path>,
+    command: &str,
+    timeout: Duration,
+    env: &config::Env,
+    watching: bool,
+    more: &[(String, String)],
+) -> Result<Ran> {
     let mut process = Command::new("sh");
     process.arg("-c").arg(format!("exec 2>&1\n{command}")).current_dir(dir);
     process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -75,7 +98,14 @@ fn run_with(dir: &Path, at: Option<&Path>, command: &str, timeout: Duration, env
         process.process_group(0);
     }
     let home = crate::identity::home();
-    let wish = Wish { watch: watching, network: env.network, at: at.map(|at| (dir, at)), secret_files: &env.secret_files, temsel_home: &home };
+    let wish = Wish {
+        watch: watching,
+        opens: env.watch_files,
+        network: env.network,
+        at: at.map(|at| (dir, at)),
+        secret_files: &env.secret_files,
+        temsel_home: &home,
+    };
     let mut watch = Watch::prepare(&mut process, &wish);
     let start = Instant::now();
     let spawned = process.spawn();
@@ -130,5 +160,15 @@ fn run_with(dir: &Path, at: Option<&Path>, command: &str, timeout: Duration, env
     let ms = start.elapsed().as_millis() as u64;
     let seen = watch.map(Watch::finish).unwrap_or_default();
     secrets.extend(seen.secrets);
-    Ok(Ran { exit: status.and_then(|s| s.code()), ms, output, timed_out, watched: seen.watched, egress: seen.egress, secrets })
+    Ok(Ran {
+        exit: status.and_then(|s| s.code()),
+        ms,
+        output,
+        timed_out,
+        watched: seen.watched,
+        opens: seen.opens,
+        hidden: seen.hidden,
+        egress: seen.egress,
+        secrets,
+    })
 }

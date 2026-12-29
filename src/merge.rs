@@ -19,15 +19,27 @@ pub fn merge(store: &Store, id: &str) -> Result<Answer> {
         Decision::Block => bail!("the verdict {} is BLOCK: the claim was refuted", short(&verdict_id)),
         Decision::Review => match verify::approved(store, &verdict_id, &author, &config) {
             Some(approval) => Some(approval),
-            None => bail!("the verdict {} is REVIEW: an owner must approve it first (temsel approve {})", short(&verdict_id), short(&claim_id)),
+            None => bail!(
+                "the verdict {} is REVIEW: an owner must approve it first (temsel approve {})",
+                short(&verdict_id),
+                short(&claim_id)
+            ),
         },
     };
     let goal = match &claim.intent {
         Some(intent) => author::intent(store, intent)?.0.goal,
         None => String::new(),
     };
-    let mut message = if !claim.note.is_empty() { claim.note.clone() } else if !goal.is_empty() { goal } else { format!("Change {}", short(&claim_id)) };
-    message.push_str(&format!("\n\nTemsel-Claim: {claim_id}\nTemsel-Verdict: {verdict_id}\nTemsel-Author: {author}\n"));
+    let mut message = if !claim.note.is_empty() {
+        claim.note.clone()
+    } else if !goal.is_empty() {
+        goal
+    } else {
+        format!("Change {}", short(&claim_id))
+    };
+    message.push_str(&format!(
+        "\n\nTemsel-Claim: {claim_id}\nTemsel-Verdict: {verdict_id}\nTemsel-Author: {author}\n"
+    ));
     if let Some(intent) = &claim.intent {
         message.push_str(&format!("Temsel-Intent: {intent}\n"));
     }
@@ -36,7 +48,8 @@ pub fn merge(store: &Store, id: &str) -> Result<Answer> {
     }
     let commit = store.git.commit_tree(&verdict.tree, &[&baseline.commit], &message)?;
     // Only if the baseline is still the one the verdict was given against.
-    let new = Baseline::set(store, &commit, Some(&baseline), &format!("merge {claim_id} verdict {verdict_id}"))?;
+    let new =
+        Baseline::set(store, &commit, Some(&baseline), &format!("merge {claim_id} verdict {verdict_id}"))?;
 
     // The branch follows, where one is named and it can.
     let mut branch_note = String::new();
@@ -56,7 +69,11 @@ pub fn merge(store: &Store, id: &str) -> Result<Answer> {
     }
     Ok(Answer::new(
         json!({"merged": claim_id, "verdict": verdict_id, "approval": approval, "commit": commit, "baseline": new.snapshot, "tree": new.tree}),
-        format!("merged: commit {}, the new baseline is {}{branch_note}", short(&commit), short(&new.snapshot)),
+        format!(
+            "merged: commit {}, the new baseline is {}{branch_note}",
+            short(&commit),
+            short(&new.snapshot)
+        ),
     ))
 }
 

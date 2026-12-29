@@ -58,7 +58,11 @@ fn a_snapshot_is_named_by_its_content() {
     write(&two, "a.txt", "changed\n");
     let first = repo.ok_in(&one, &["snapshot"]);
     assert_ne!(first["snapshot"], base["snapshot"]);
-    assert_eq!(first["snapshot"], repo.ok_in(&two, &["snapshot"])["snapshot"], "two agents with the same code have the same snapshot");
+    assert_eq!(
+        first["snapshot"],
+        repo.ok_in(&two, &["snapshot"])["snapshot"],
+        "two agents with the same code have the same snapshot"
+    );
     let shown = repo.ok(&["show", &text(&first["snapshot"])[..10]]);
     assert_eq!(shown["kind"], "snapshot");
     assert_eq!(shown["tree"], first["tree"]);
@@ -119,7 +123,10 @@ fn a_commit_whose_own_oracle_fails_is_not_a_baseline() {
 fn what_was_built_with_its_path_inside_still_works_in_a_fork() {
     // As a compiler does that writes where its sources are into what it builds.
     let check = "mkdir -p out\n[ -e out/where ] || pwd > out/where\n[ \"$(cat out/where)\" = \"$(pwd)\" ] && echo 'ok 1 - found' || { echo 'not ok 1 - found'; exit 1; }\n";
-    let repo = Repo::oracle(&[("check.sh", check), (".gitignore", "/out\n")], "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n");
+    let repo = Repo::oracle(
+        &[("check.sh", check), (".gitignore", "/out\n")],
+        "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n",
+    );
     assert_eq!(repo.ok(&["baseline", "HEAD"])["good"], true);
     let fork = repo.fork("work");
     write(&fork, "README", "words\n");

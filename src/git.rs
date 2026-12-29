@@ -29,7 +29,14 @@ impl Git {
         let mut command = Command::new("git");
         command.arg("-C").arg(&self.dir);
         // Hooks, pagers and a person's settings have no say in what a tree is.
-        command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", "-c", "advice.detachedHead=false"]);
+        command.args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "advice.detachedHead=false",
+        ]);
         command.env("GIT_TERMINAL_PROMPT", "0").env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
         if self.env.is_empty() {
             command.env_remove("GIT_INDEX_FILE");
@@ -47,24 +54,21 @@ impl Git {
         S: AsRef<OsStr>,
     {
         let args: Vec<_> = args.into_iter().map(|a| a.as_ref().to_os_string()).collect();
-        let out = self.command().args(&args).stdin(Stdio::null()).output().context("git cannot be started")?;
+        let out =
+            self.command().args(&args).stdin(Stdio::null()).output().context("git cannot be started")?;
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
-            bail!("git {}: {}", args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "), said.trim());
+            bail!(
+                "git {}: {}",
+                args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "),
+                said.trim()
+            );
         }
         let mut text = String::from_utf8_lossy(&out.stdout).to_string();
         while text.ends_with('\n') {
             text.pop();
         }
         Ok(text)
-    }
-
-    pub fn ok<I, S>(&self, args: I) -> bool
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        self.command().args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     }
 
     pub fn root(&self) -> Result<PathBuf> {
@@ -77,7 +81,8 @@ impl Git {
     }
 
     pub fn tree_of(&self, rev: &str) -> Result<String> {
-        self.run(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{tree}}")]).with_context(|| format!("no such revision: {rev}"))
+        self.run(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{tree}}")])
+            .with_context(|| format!("no such revision: {rev}"))
     }
 
     /// The working tree as it is now, as a tree: tracked files and new ones that
@@ -120,7 +125,12 @@ impl Git {
 
     /// The content at a path of a tree, if there is such a file.
     pub fn file(&self, tree: &str, path: &str) -> Option<Vec<u8>> {
-        let out = self.command().args(["cat-file", "blob", &format!("{tree}:{path}")]).stderr(Stdio::null()).output().ok()?;
+        let out = self
+            .command()
+            .args(["cat-file", "blob", &format!("{tree}:{path}")])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
         out.status.success().then_some(out.stdout)
     }
 
@@ -138,7 +148,10 @@ impl Git {
     /// Lines added and removed between two trees.
     pub fn lines_changed(&self, from: &str, to: &str) -> Result<u32> {
         let out = self.run(["diff-tree", "-r", "--no-renames", "--numstat", from, to])?;
-        Ok(out.lines().map(|line| line.split('\t').take(2).map(|n| n.parse::<u32>().unwrap_or(1)).sum::<u32>()).sum())
+        Ok(out
+            .lines()
+            .map(|line| line.split('\t').take(2).map(|n| n.parse::<u32>().unwrap_or(1)).sum::<u32>())
+            .sum())
     }
 
     /// A commit of a tree. It names no person: the claim and the verdict say who.

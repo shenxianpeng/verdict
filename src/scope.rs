@@ -17,7 +17,13 @@ pub struct Touched {
     pub lines: u32,
 }
 
-pub fn touched(git: &Git, config: &Config, intent: Option<&Intent>, base: &str, tree: &str) -> Result<Touched> {
+pub fn touched(
+    git: &Git,
+    config: &Config,
+    intent: Option<&Intent>,
+    base: &str,
+    tree: &str,
+) -> Result<Touched> {
     let changed = git.changed(base, tree)?;
     let sealed = config.sealed()?;
     let forbidden = Globs::new(&config.oracle.forbidden)?;
