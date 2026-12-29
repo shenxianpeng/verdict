@@ -3,11 +3,16 @@
 //! A change is not "checks passed". It is a set of claims about a snapshot,
 //! each with evidence, ruled on by someone other than the author.
 
+mod author;
 mod config;
+mod exam;
 mod fork;
 mod git;
 mod identity;
 mod object;
+mod parse;
+mod run;
+mod scope;
 mod snapshot;
 mod store;
 
@@ -54,6 +59,24 @@ enum Command {
         #[arg(long = "as", value_name = "KEY")]
         key: Option<String>,
     },
+    /// Seal what a change is for, before the work starts
+    Intent {
+        /// What the change is for
+        #[arg(long)]
+        goal: String,
+        /// A file that says when the work is done, such as a test that fails now. Sealed with the intent.
+        #[arg(long, value_name = "FILE")]
+        accept: Vec<PathBuf>,
+        /// Paths the change may touch; anything else is for a person to look at
+        #[arg(long, value_name = "PATTERN")]
+        touch: Vec<String>,
+        /// A contract that this change is meant to change
+        #[arg(long, value_name = "CONTRACT")]
+        may_change: Vec<String>,
+        /// The key to seal with; an owner's makes the intent count as the task's own
+        #[arg(long = "as", value_name = "KEY")]
+        key: Option<String>,
+    },
     /// Fork an environment from the baseline, to work in
     Fork {
         /// A name for it; otherwise f1, f2, …
@@ -64,6 +87,9 @@ enum Command {
         /// The intent this work is for
         #[arg(long, value_name = "ID")]
         intent: Option<String>,
+        /// Or what the work is for, sealed now by the author itself
+        #[arg(long, conflicts_with = "intent")]
+        goal: Option<String>,
         /// The key that the author's claims are signed with
         #[arg(long = "as", value_name = "KEY", env = "TEMSEL_AS", default_value = "author")]
         key: String,
@@ -72,6 +98,19 @@ enum Command {
     Forks,
     /// Remove a fork and everything in it
     Drop { name: String },
+    /// Ask the oracle about the working tree as it is now
+    Check {
+        /// Only these checks
+        names: Vec<String>,
+        /// Run them even where the answer is known
+        #[arg(long)]
+        fresh: bool,
+    },
+    /// Print everything a run printed
+    Log {
+        /// The evidence
+        id: String,
+    },
     /// Name the working tree as it is now, with its environment
     Snapshot,
     /// Show an object
@@ -165,12 +204,39 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
                 format!("baseline {} (commit {})", short(&baseline.snapshot), short(&baseline.commit)),
             ))
         }
-        Command::Fork { name, at, intent, key } => {
+        Command::Intent { goal, accept, touch, may_change, key } => {
+            let store = Store::open(dir)?;
+            let signer = Identity::choose(key.as_deref(), "owner")?;
+            let (id, intent) = author::seal(&store, dir, author::IntentArgs { goal, accept, touch, may_change }, &signer)?;
+            let mut value = serde_json::to_value(&intent)?;
+            value["intent"] = json!(id);
+            Ok(Answer::new(value, id))
+        }
+        Command::Check { names, fresh } => author::check(&Store::open(dir)?, dir, &names, fresh),
+        Command::Log { id } => {
+            let store = Store::open(dir)?;
+            let object::Body::Evidence(evidence) = store.get(&id)?.body else { bail!("{id} is not evidence") };
+            let log = String::from_utf8_lossy(&store.log(&evidence.log)?).to_string();
+            Ok(Answer::new(json!({"run": evidence.run, "exit": evidence.exit, "log": log}), log))
+        }
+        Command::Fork { name, at, intent, goal, key } => {
             let store = Store::open(dir)?;
             let baseline = Baseline::read(&store)?;
-            let intent = intent.map(|id| store.resolve(&id)).transpose()?;
-            Identity::load_or_create(&key)?;
+            let signer = Identity::load_or_create(&key)?;
+            let intent = match (intent, goal) {
+                (Some(id), _) => {
+                    let id = store.resolve(&id)?;
+                    author::intent(&store, &id)?;
+                    Some(id)
+                }
+                (None, Some(goal)) => {
+                    let args = author::IntentArgs { goal, accept: Vec::new(), touch: Vec::new(), may_change: Vec::new() };
+                    Some(author::seal(&store, dir, args, &signer)?.0)
+                }
+                (None, None) => None,
+            };
             let fork = fork::create(&store, &baseline, name.as_deref(), at.as_deref(), intent, &key)?;
+            author::show_exam(&store, &fork)?;
             let text = format!("{}: {} ({}, {} ms)", fork.name, fork.path.display(), fork.method, fork.ms);
             Ok(Answer::new(serde_json::to_value(&fork)?, text))
         }

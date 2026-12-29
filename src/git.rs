@@ -86,8 +86,11 @@ impl Git {
         let index = scratch.join(format!("index.{}", std::process::id()));
         let real = self.run(["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
         // A copy of the real index keeps git from hashing every file again.
-        if Path::new(&real).exists() {
+        // The copy must look as old as the original: git reads again every file
+        // that is as new as its index, and a fresh copy would make all of them look old.
+        if let Ok(time) = std::fs::metadata(&real).and_then(|meta| meta.modified()) {
             std::fs::copy(&real, &index)?;
+            std::fs::File::options().write(true).open(&index)?.set_modified(time)?;
         }
         let git = self.with_index(&index);
         let tree = git.run(["add", "-A"]).and_then(|_| git.run(["write-tree"]));

@@ -151,6 +151,9 @@ pub struct Evidence {
     pub tests: BTreeMap<String, Outcome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<Failure>,
+    /// How many tests passed by the runner's own count, when it names none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub count: u32,
     /// Tests that failed, and passed when run again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky: Vec<String>,

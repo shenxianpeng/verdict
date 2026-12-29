@@ -27,6 +27,22 @@ impl Repo {
         repo
     }
 
+    /// As `new`, with this oracle; whom to trust is added.
+    pub fn oracle(files: &[(&str, &str)], oracle: &str) -> Self {
+        let repo = Self::bare(files);
+        let owner = repo.ok(&["id", "new", "owner"])["key"].as_str().unwrap().to_string();
+        repo.write("temsel.toml", &format!("{oracle}\n[trust]\nowners = [\"{owner}\"]\nverifiers = [\"{owner}\"]\n"));
+        repo.ok(&["init"]);
+        repo.commit("the oracle");
+        repo.ok(&["baseline", "HEAD"]);
+        repo
+    }
+
+    /// A small project with two tests that print TAP. `tests/` is sealed.
+    pub fn calc() -> Self {
+        Self::oracle(&CALC, CALC_ORACLE)
+    }
+
     /// Only the files and one commit.
     pub fn bare(files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -114,3 +130,36 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 pub fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_else(|| panic!("not a string: {value}"))
 }
+
+pub const CALC_ORACLE: &str = r#"[oracle]
+sealed = ["tests"]
+forbidden = ["deploy"]
+
+[[check]]
+name = "test"
+run = "sh tests/run.sh"
+one = "sh tests/run.sh {}"
+"#;
+
+pub const CALC: [(&str, &str); 4] = [
+    ("lib.sh", "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\n"),
+    (
+        "tests/run.sh",
+        r##". ./lib.sh
+n=0
+fail=0
+t() {
+  [ -n "$only" ] && [ "$only" != "$1" ] && return
+  n=$((n + 1))
+  if [ "$2" = "$3" ]; then echo "ok $n - $1"; else echo "not ok $n - $1"; echo "# got $2, want $3 (tests/run.sh:$4)"; fail=1; fi
+}
+only=$1
+t adds "$(add 1 2)" 3 11
+t subtracts "$(sub 5 2)" 3 12
+echo "1..$n"
+exit $fail
+"##,
+    ),
+    ("deploy/prod.env", "REGION=eu\n"),
+    (".gitignore", "/out\n/.flake\n"),
+];
