@@ -51,14 +51,9 @@ and output. In the form of `.mcp.json`:
 
 ## Authentication
 
-On this computer, none. Temsel runs with the rights of whoever starts it, and needs
-no key or token. The name after `--agent` is what you say yourself and is not
-checked. Use the same one each time, and one that no other agent uses.
-
-When `TEMSEL_URL` is set, `submit`, `wait` and `log` ask a service, which needs the
-token in `TEMSEL_TOKEN`. It comes from the person who runs the service; do not print
-it or put it in a file of the repository. Some tokens are for one agent: then
-`--agent` must be the name that the token was made for, and any other is an error.
+None. Temsel runs on this computer with the rights of whoever starts it, and
+needs no key or token. The name after `--agent` is what you say yourself and is
+not checked. Use the same one each time, and one that no other agent uses.
 
 ## Act on the answer
 
