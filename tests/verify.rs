@@ -28,11 +28,17 @@ fn a_small_change_that_nobody_could_refute_goes_in() {
     let fork = repo.fork("work");
     write(&fork, "lib.sh", GOOD);
     let claim = propose(&repo, &fork);
+    assert_eq!(repo.ok(&["claims"])[0]["state"], "waiting");
 
     let out = repo.temsel(&["verify", &claim]);
     assert_eq!(out.code, 0, "{}", out.raw);
     let verdict = out.json;
     assert_eq!(verdict["decision"], "ALLOW");
+    let listed = repo.ok(&["claims"]);
+    assert_eq!(
+        (&listed[0]["state"], &listed[0]["claim"]),
+        (&serde_json::json!("allowed"), &serde_json::json!(claim))
+    );
     assert_eq!(ruling(&verdict, "check:test")["status"], "holds");
     assert_eq!(ruling(&verdict, "scope")["status"], "holds");
     assert_eq!(verdict["radius"]["class"], "small");
@@ -42,6 +48,8 @@ fn a_small_change_that_nobody_could_refute_goes_in() {
     assert_ne!(shown["by"], repo.ok(&["show", &claim])["by"]);
 
     let merged = repo.ok(&["merge", &claim]);
+    assert_eq!(repo.ok(&["claims"]).as_array().unwrap().len(), 0);
+    assert_eq!(repo.ok(&["claims", "--all"])[0]["state"], "in");
     let baseline = repo.ok(&["baseline"]);
     assert_eq!(baseline["commit"], merged["commit"]);
     assert_eq!(repo.git(&["show", &format!("{}:lib.sh", text(&merged["commit"]))]), GOOD.trim_end());

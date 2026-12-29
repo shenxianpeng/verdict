@@ -941,6 +941,82 @@ pub fn standing(
     )
 }
 
+/// Every claim about a whole change, newest first, with where it stands now.
+pub fn claims(store: &Store, all: bool) -> Result<Answer> {
+    let baseline = Baseline::read(store)?;
+    let config = baseline.config(&store.git)?;
+    let names: std::collections::BTreeMap<String, String> =
+        identity::list().unwrap_or_default().into_iter().map(|(name, key)| (key, name)).collect();
+    // What went in, from the story of the baseline.
+    let merged: Vec<String> = store
+        .ref_log("baseline")
+        .iter()
+        .filter_map(|(_, _, _, why)| {
+            why.strip_prefix("merge ").map(|rest| rest.split(' ').next().unwrap_or("").to_string())
+        })
+        .flat_map(|ids| ids.split(',').map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    let mut list = Vec::new();
+    let mut text = Vec::new();
+    for id in store.listed("claims", "all").into_iter().rev() {
+        let Ok((id, claim, author)) = claim(store, &id) else { continue };
+        let who =
+            names.get(&author).cloned().unwrap_or_else(|| short(&author.replace("ed25519:", "")).to_string());
+        let mut verdict = None;
+        let (state, next) = if merged.contains(&id) {
+            ("in", String::new())
+        } else {
+            match standing(store, &id, &author, &baseline, &config) {
+                Err(_) if store.listed("verdicts", &id).is_empty() => {
+                    ("waiting", format!("temsel verify {}", short(&id)))
+                }
+                Err(_) => {
+                    ("stale", format!("the baseline moved since it was judged: temsel verify {}", short(&id)))
+                }
+                Ok((verdict_id, found)) => {
+                    verdict = Some(verdict_id.clone());
+                    let with = if found.together.is_empty() {
+                        short(&id).to_string()
+                    } else {
+                        found.together.iter().map(|id| short(id)).collect::<Vec<_>>().join(" ")
+                    };
+                    match found.decision {
+                        Decision::Allow => ("allowed", format!("temsel merge {with}")),
+                        Decision::Block => ("blocked", found.next.first().cloned().unwrap_or_default()),
+                        Decision::Review if approved(store, &verdict_id, &author, &config).is_some() => {
+                            ("approved", format!("temsel merge {with}"))
+                        }
+                        Decision::Review => (
+                            "review",
+                            format!(
+                                "an owner looks: temsel show {} ; temsel approve {}",
+                                short(&verdict_id),
+                                short(&id)
+                            ),
+                        ),
+                    }
+                }
+            }
+        };
+        if !all && (state == "in" || state == "stale" && list.len() >= 20) {
+            continue;
+        }
+        text.push(format!(
+            "{:<8} {}  {:<10} {}{}",
+            state,
+            short(&id),
+            who,
+            claim.note.lines().next().unwrap_or(""),
+            if next.is_empty() { String::new() } else { format!("\n           {next}") }
+        ));
+        list.push(json!({"claim": id, "state": state, "by": author, "name": who, "note": claim.note, "verdict": verdict, "next": next, "at": claim.at}));
+    }
+    if text.is_empty() {
+        text.push("no claim is waiting for anything".to_string());
+    }
+    Ok(Answer::new(json!(list), text.join("\n")))
+}
+
 /// An owner's word that a change which needs a person may go in.
 pub fn approve(store: &Store, id: &str, key: Option<&str>, note: &str) -> Result<Answer> {
     let (claim_id, claim, author) = claim(store, id)?;

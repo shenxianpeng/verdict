@@ -42,6 +42,8 @@ fn a_failure_comes_back_as_data() {
     assert_eq!(failure["message"], "got 7, want 3 (tests/run.sh:12)");
     assert_eq!(failure["repro"], "sh tests/run.sh subtracts");
     assert_eq!(failure["on_baseline"], "passes");
+    // Where to look: it passed on the baseline, so it is in what this change touched.
+    assert_eq!(check["related"], serde_json::json!(["lib.sh"]));
 
     let log = repo.ok(&["log", text(&check["evidence"])]);
     assert!(text(&log["log"]).contains("not ok 2 - subtracts"));

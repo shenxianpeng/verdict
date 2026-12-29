@@ -36,7 +36,8 @@ $ temsel check            # in the fork, as often as you like
       "message": "AssertionError: assert 1350 == 1800",
       "repro": "python3 -m pytest -q tests/test_cart.py::test_total_counts_quantity",
       "on_baseline": "passes"
-    }]
+    }],
+    "related": ["shop/cart.py"]
   }],
   "notes": [],
   "radius": {"class": "small", "files": 1, "lines": 2, "paths": ["shop/cart.py"]}
@@ -46,6 +47,8 @@ $ temsel check            # in the fork, as often as you like
 - `status` is `pass`, `fail`, `flaky` (a failure passed when run again alone)
   or `baseline-broken` (it fails without your change too).
 - `on_baseline: "fails"` means the failure is not yours.
+- `related` is where to look: the files of your change that the failing
+  output names, in that order, or all of them if it names none.
 - `repro` is the shortest command that shows the failure again.
   `temsel log EVIDENCE` prints everything the run printed.
 - `notes` says what the verifier will hold against the change as it is, by
@@ -105,6 +108,10 @@ Codes you may see, and what to do:
 | `new-egress`, `new-secrets` | your change reaches something the baseline does not | take it out, or ask an owner to allow it |
 | `conflict` | the baseline moved and your change no longer merges | `temsel fork` again and carry the change over |
 | `large` | more files or lines than go in without a person | split the change |
+
+`temsel claims` lists every claim and where it stands: `waiting` for a
+verifier, `allowed`, `review` (a person), `approved`, `blocked`, `stale` (the
+baseline moved since it was judged), each with the next command.
 
 If your claim was verified together with others (`"together": […]` in the
 verdict) it goes in with them, in one `temsel merge`.

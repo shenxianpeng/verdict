@@ -142,6 +142,12 @@ enum Command {
         #[arg(long)]
         fresh: bool,
     },
+    /// List the claims and where each stands: waiting, allowed, for a person, blocked, in
+    Claims {
+        /// Also those that are in already or that nothing can be done with
+        #[arg(long)]
+        all: bool,
+    },
     /// Approve, as an owner, a claim whose verdict is REVIEW
     Approve {
         claim: String,
@@ -313,6 +319,7 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
         Command::Verify { claims, key, fresh } => {
             train::verify(&Store::open(dir)?, &claims, key.as_deref(), fresh)
         }
+        Command::Claims { all } => verify::claims(&Store::open(dir)?, all),
         Command::Approve { claim, key, note } => {
             verify::approve(&Store::open(dir)?, &claim, key.as_deref(), &note)
         }

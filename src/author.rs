@@ -206,10 +206,34 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
                 - text.lines().rev().take_while(|l| l.starts_with("  ")).map(|l| l.len() + 1).sum::<usize>(),
             &head,
         );
-        checks.push(json!({
+        let mut said = json!({
             "name": check.name, "status": status, "reused": found.reused, "ms": evidence.ms,
             "tests": evidence.tests.len().max(evidence.count as usize), "failures": failures, "evidence": found.id,
-        }));
+        });
+        if status == "fail" {
+            // Where to look: the files of this change that the output names, in that order;
+            // if it names none, all of them. On the baseline this passed, so it is one of these.
+            let log = store
+                .log(&evidence.log)
+                .map(|log| String::from_utf8_lossy(&log).to_string())
+                .unwrap_or_default();
+            let mine: Vec<&String> =
+                touched.changed.iter().filter(|(status, _)| *status != 'D').map(|(_, path)| path).collect();
+            let mut named: Vec<(usize, &String)> =
+                mine.iter().filter_map(|path| log.find(path.as_str()).map(|at| (at, *path))).collect();
+            named.sort();
+            let related: Vec<&String> =
+                if named.is_empty() { mine } else { named.into_iter().map(|(_, path)| path).collect() };
+            let related: Vec<&String> = related.into_iter().take(10).collect();
+            if !related.is_empty() {
+                text.push_str(&format!(
+                    "  look at: {}\n",
+                    related.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            said["related"] = json!(related);
+        }
+        checks.push(said);
     }
 
     // What the verifier will hold against the change, known without running anything.
