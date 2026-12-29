@@ -28,9 +28,11 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       HEAD: ${{ github.event.workflow_run.head_sha }}
-      PULL: ${{ github.event.workflow_run.pull_requests[0].number }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           name: answer
@@ -39,8 +41,16 @@ jobs:
           github-token: ${{ github.token }}
       - name: Look at the answer
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PULL/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' > files
-          python3 gate/tell.py new/record.jsonl new/answer "$HEAD" files > body
+          # The event does not name a pull request that was closed meanwhile, so
+          # look for the one with this commit, or else the newest of the branch.
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=all&per_page=100" |
+            jq -e '[.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == env.BRANCH)]
+              | (map(select(.head.sha == env.HEAD)) + .)[0]' > pull
+          # What this commit changed, not what the pull request changes by now.
+          git fetch -q origin "$HEAD"
+          git diff -z --name-only --no-renames "$(jq -r .base.sha pull)...$HEAD" > files
+          python3 gate/tell.py new/record.jsonl new/answer "$HEAD" pull files > body
+          echo "PULL=$(jq -r .number pull)" >> "$GITHUB_ENV"
       - name: Keep the record
         run: |
           git fetch -q origin verdict-evidence && git worktree add -q evidence origin/verdict-evidence ||

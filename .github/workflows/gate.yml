@@ -1,8 +1,9 @@
 name: Gate
 
 # docs/gate.md. A dry run: it merges nothing. The gate and the engine come from
-# main, not from the change. This file does come from the change, so it can write
-# nowhere, and gate-answer.yml, which is from main, looks whether it was changed.
+# main, not from the change. This file does come from the change, and a change to it
+# can give itself more rights: only protecting main keeps such a change out of it.
+# gate-answer.yml, which is from main, says so when a workflow was changed.
 
 on:
   pull_request:
@@ -22,6 +23,7 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read # the change runs here, so nothing here may write
+      actions: read # to wait for the answer before
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,6 +37,17 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           rustup update --no-self-update stable && rustup default stable && rustup component add clippy rustfmt
           cargo install --locked cargo-mutants@27.1.0
+      - name: Wait until the answer before is kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Another workflow keeps it, and without it an error is counted once less.
+          for _ in $(seq 40); do
+            left=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gate-answer.yml/runs?per_page=20" --jq '[.workflow_runs[] | select(.status != "completed")] | length') || left=unknown
+            test "$left" = 0 && exit
+            sleep 15
+          done
+          echo "::warning::The answer before is still not kept, going on without it."
       - name: Get the change, and the answers so far
         env:
           URL: ${{ github.server_url }}/${{ github.repository }}
