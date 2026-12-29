@@ -305,12 +305,14 @@ fn time_that_was_slept_does_not_count() {
     };
     // As when a computer sleeps: nothing runs, and the clock goes on. The check
     // goes on later than the service, which finds it far too late.
-    let signal = |name: &str, to: &[String]| assert!(Command::new("kill").arg(name).args(to).status().unwrap().success());
-    signal("-STOP", &family);
+    let signal = |name: &str, to: &[String]| Command::new("kill").arg(name).args(to).stderr(Stdio::null()).status().unwrap().success();
+    // Only the service must be there. A process of another check may have ended.
+    assert!(signal("-STOP", &family[..1]));
+    signal("-STOP", &family[1..]);
     std::thread::sleep(Duration::from_secs(7));
-    signal("-CONT", &family[..1]);
+    assert!(signal("-CONT", &family[..1]));
     std::thread::sleep(Duration::from_millis(500));
-    let _ = Command::new("kill").arg("-CONT").args(&family[1..]).stderr(Stdio::null()).status();
+    signal("-CONT", &family[1..]);
     w.wait("one", &change, 0, "passed", "done");
     let log = Command::new("sh").arg("-c").arg("ls | wc -l").current_dir(w.path("hub/.git/temsel/logs")).output().unwrap();
     // Three checks, and the one that was slept through once more.
