@@ -1,0 +1,21 @@
+name: Seen, tests
+
+on:
+  pull_request:
+    paths: ["seen/**", ".github/workflows/seen-test.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 seen/test_seen.py
