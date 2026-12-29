@@ -246,6 +246,11 @@ pub struct Verdict {
     pub decision: Decision,
     pub radius: Radius,
     pub rulings: Vec<Ruling>,
+    /// The claims that were judged as one, in the order they land, this one
+    /// among them. The verdict then holds for all of them at once and for no
+    /// one of them alone: `tree` is what the baseline becomes with all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub together: Vec<String>,
     /// What the author should do now, most useful first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<String>,

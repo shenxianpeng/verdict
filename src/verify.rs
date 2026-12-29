@@ -93,7 +93,38 @@ pub struct Session<'a> {
     pub was: Vec<Found>,
 }
 
-impl Session<'_> {
+impl<'a> Session<'a> {
+    /// For a verifier: only what verifiers found is taken as known.
+    pub fn new(
+        store: &'a Store,
+        config: &'a Config,
+        baseline: &'a Baseline,
+        verifier: &'a Identity,
+        env: String,
+        fresh: bool,
+    ) -> Self {
+        let examiner = Examiner {
+            store,
+            config,
+            signer: verifier,
+            trusted: Some(config.trust.verifiers.clone()),
+            fresh,
+        };
+        Session {
+            store,
+            config,
+            baseline,
+            examiner,
+            env,
+            rulings: Vec::new(),
+            next: Vec::new(),
+            verifier: verifier.name.clone(),
+            base_fork: None,
+            now: Vec::new(),
+            was: Vec::new(),
+        }
+    }
+
     /// A directory with the baseline's files, to run on what the baseline was not asked yet.
     pub fn base_dir(&mut self) -> Result<std::path::PathBuf> {
         if self.base_fork.is_none() {
@@ -154,18 +185,18 @@ pub fn move_to(fork: &Fork, from: &str, to: &str) -> Result<()> {
 }
 
 /// The baseline merged with the change, or the paths that conflict.
-fn landing(
+pub fn landing(
     store: &Store,
-    baseline: &Baseline,
+    onto: &str,
     base_tree: &str,
     tree: &str,
 ) -> Result<std::result::Result<String, Vec<String>>> {
-    if base_tree == baseline.tree {
+    if base_tree == onto {
         return Ok(Ok(tree.to_string()));
     }
     let git = &store.git;
     let origin = git.commit_tree(base_tree, &[], "base")?;
-    let ours = git.commit_tree(&baseline.tree, &[&origin], "baseline")?;
+    let ours = git.commit_tree(onto, &[&origin], "baseline")?;
     let theirs = git.commit_tree(tree, &[&origin], "change")?;
     let out = git
         .command()
@@ -183,7 +214,7 @@ fn landing(
 
 /// A tree like `tree`, with these paths as they are in `from` (or gone, if they
 /// are not there), and these files added.
-fn with_files(
+pub fn with_files(
     store: &Store,
     tree: &str,
     from: &str,
@@ -301,7 +332,7 @@ fn weakening(git: &Git, base: &str, tree: &str) -> Result<Vec<String>> {
 }
 
 /// What the scope and the oracle rulings say, before anything is run.
-fn rule_on_paths(session: &mut Session, touched: &Touched, base: &str, tree: &str) -> Result<()> {
+pub fn rule_on_paths(session: &mut Session, touched: &Touched, base: &str, tree: &str) -> Result<()> {
     if !touched.forbidden.is_empty() {
         session.rule(
             "scope",
@@ -348,8 +379,52 @@ fn rule_on_paths(session: &mut Session, touched: &Touched, base: &str, tree: &st
     Ok(())
 }
 
+/// What can be said of a change before anything is run.
+pub fn rule_first(
+    session: &mut Session,
+    touched: &Touched,
+    land: &str,
+    intent: Option<&object::Intent>,
+    by_owner: bool,
+) -> Result<()> {
+    let base = session.baseline.tree.clone();
+    rule_on_paths(session, touched, &base, land)?;
+    if session.config.checks.is_empty() {
+        session.rule("oracle", Status::Unknown, "no-checks", "the oracle has no check, so nothing was tried");
+    }
+    if intent.is_some_and(|i| !i.accept.is_empty()) && !by_owner {
+        session.rule(
+            "done",
+            Status::Unknown,
+            "exam-not-sealed-by-an-owner",
+            "the intent's own tests were sealed by someone who is not an owner, and do not count",
+        );
+    }
+    Ok(())
+}
+
+/// How much a change can break, and whether the policy lets that in without a person.
+pub fn rule_on_policy(session: &mut Session, radius: &object::Radius, by_owner: bool) {
+    let policy = &session.config.policy;
+    if radius.class != "small" {
+        let detail = format!(
+            "{} files and {} lines; the policy lets in {} and {} without a person",
+            radius.files, radius.lines, policy.allow_files, policy.allow_lines
+        );
+        session.rule("radius", Status::Unknown, "large", detail);
+    }
+    if session.config.policy.owner_intent && !by_owner {
+        session.rule(
+            "intent",
+            Status::Unknown,
+            "not-sealed-by-an-owner",
+            "the policy lets in only changes whose intent an owner sealed",
+        );
+    }
+}
+
 /// Runs every check on a tree and rules on each by comparing with the baseline's result.
-fn rule_on_checks(
+pub fn rule_on_checks(
     session: &mut Session,
     fork: &Fork,
     tree: &str,
@@ -549,26 +624,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     }
     let about = snapshot::environment(store, &config)?;
     let env = object::hash(&serde_json::to_vec(&about)?);
-    let examiner = Examiner {
-        store,
-        config: &config,
-        signer: &verifier,
-        trusted: Some(config.trust.verifiers.clone()),
-        fresh,
-    };
-    let mut session = Session {
-        store,
-        config: &config,
-        baseline: &baseline,
-        examiner,
-        env,
-        rulings: Vec::new(),
-        next: Vec::new(),
-        verifier: verifier.name.clone(),
-        base_fork: None,
-        now: Vec::new(),
-        was: Vec::new(),
-    };
+    let mut session = Session::new(store, &config, &baseline, &verifier, env, fresh);
 
     let (intent, intent_by) = match &claim.intent {
         Some(intent) => {
@@ -582,7 +638,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     let base_tree = store.snapshot(&claim.base)?.tree;
 
     // 1. What would land: the change on top of the baseline as it is now.
-    let merged = match landing(store, &baseline, &base_tree, &tree)? {
+    let merged = match landing(store, &baseline.tree, &base_tree, &tree)? {
         Ok(merged) => merged,
         Err(paths) => {
             session.rule(
@@ -594,7 +650,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
             session.next.push("fork again from the baseline and carry the change over".to_string());
             let radius =
                 scope::touched(&store.git, &config, intent.as_ref(), &base_tree, &tree)?.radius(&config)?;
-            return finish(store, session, &verifier, &id, tree, radius);
+            return finish(store, session, &verifier, &id, tree, radius, &[]);
         }
     };
     // The files that say when the work is done count when an owner sealed them.
@@ -611,18 +667,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     // 2. What it touches.
     let touched = scope::touched(&store.git, &config, intent.as_ref(), &baseline.tree, &land)?;
     let radius = touched.radius(&config)?;
-    rule_on_paths(&mut session, &touched, &baseline.tree, &land)?;
-    if config.checks.is_empty() {
-        session.rule("oracle", Status::Unknown, "no-checks", "the oracle has no check, so nothing was tried");
-    }
-    if intent.as_ref().is_some_and(|i| !i.accept.is_empty()) && !by_owner {
-        session.rule(
-            "done",
-            Status::Unknown,
-            "exam-not-sealed-by-an-owner",
-            "the intent's own tests were sealed by someone who is not an owner, and do not count",
-        );
-    }
+    rule_first(&mut session, &touched, &land, intent.as_ref(), by_owner)?;
 
     // 3. The sealed oracle, run by the verifier, on the change with the exam as the baseline has it.
     let exam = with_files(store, &land, &baseline.tree, &touched.sealed, &Default::default())?;
@@ -674,44 +719,31 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     }
 
     // 7. How much it can break.
-    if radius.class != "small" {
-        session.rule(
-            "radius",
-            Status::Unknown,
-            "large",
-            format!(
-                "{} files and {} lines; the policy lets in {} and {} without a person",
-                radius.files, radius.lines, config.policy.allow_files, config.policy.allow_lines
-            ),
-        );
-    }
-    if config.policy.owner_intent && !by_owner {
-        session.rule(
-            "intent",
-            Status::Unknown,
-            "not-sealed-by-an-owner",
-            "the policy lets in only changes whose intent an owner sealed",
-        );
-    }
-    let answer = finish(store, session, &verifier, &id, land, radius)?;
+    rule_on_policy(&mut session, &radius, by_owner);
+    let answer = finish(store, session, &verifier, &id, land, radius, &[])?;
     if answer.json["decision"] == "BLOCK" {
         fork::drop(store, &name)?;
     }
     Ok(answer)
 }
 
-fn finish(
+pub fn finish(
     store: &Store,
     mut session: Session,
     verifier: &Identity,
     claim: &str,
     tree: String,
     radius: object::Radius,
+    together: &[String],
 ) -> Result<Answer> {
     session.done();
     let decision = decide(&session.rulings);
     match decision {
-        Decision::Allow => session.next.push(format!("temsel merge {}", short(claim))),
+        Decision::Allow if together.is_empty() => session.next.push(format!("temsel merge {}", short(claim))),
+        Decision::Allow => session.next.push(format!(
+            "temsel merge {}",
+            together.iter().map(|id| short(id)).collect::<Vec<_>>().join(" ")
+        )),
         Decision::Review => session
             .next
             .push("a person must look: an owner runs `temsel approve`, then `temsel merge`".to_string()),
@@ -724,6 +756,7 @@ fn finish(
         decision,
         radius,
         rulings: std::mem::take(&mut session.rulings),
+        together: together.to_vec(),
         next: std::mem::take(&mut session.next),
         at: object::now(),
     };
@@ -752,6 +785,13 @@ pub fn text_of(verdict: &Verdict, id: &str) -> String {
         verdict.radius.class,
         short(id)
     );
+    if !verdict.together.is_empty() {
+        text.push_str(&format!(
+            "  judged as one with {} other claims: {}\n",
+            verdict.together.len() - 1,
+            verdict.together.iter().map(|id| short(id)).collect::<Vec<_>>().join(" ")
+        ));
+    }
     for ruling in &verdict.rulings {
         let mark = match ruling.status {
             Status::Holds => "holds  ",

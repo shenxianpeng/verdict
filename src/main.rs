@@ -19,6 +19,7 @@ mod run;
 mod scope;
 mod snapshot;
 mod store;
+mod train;
 mod verify;
 mod watch;
 
@@ -130,8 +131,10 @@ enum Command {
     },
     /// Rule on a claim, as someone other than its author
     Verify {
-        /// The claim
-        claim: String,
+        /// The claim. Several: they are judged as they would land together, the oracle
+        /// is run once on all of them, and what breaks it is found by halving
+        #[arg(required = true)]
+        claims: Vec<String>,
         /// The verifier's key
         #[arg(long = "as", value_name = "KEY")]
         key: Option<String>,
@@ -148,7 +151,11 @@ enum Command {
         note: String,
     },
     /// Let a claim in, if a verdict that counts allows it
-    Merge { claim: String },
+    Merge {
+        /// The claim, or all the claims that were judged together
+        #[arg(required = true)]
+        claims: Vec<String>,
+    },
     /// Ask again, after the merge, whether the baseline is still good
     Observe {
         /// A verifier's key
@@ -286,13 +293,16 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
         }
         Command::Check { names, fresh } => author::check(&Store::open(dir)?, dir, &names, fresh),
         Command::Propose { note } => verify::propose(&Store::open(dir)?, dir, &note),
-        Command::Verify { claim, key, fresh } => {
-            verify::verify(&Store::open(dir)?, &claim, key.as_deref(), fresh)
+        Command::Verify { claims, key, fresh } if claims.len() == 1 => {
+            verify::verify(&Store::open(dir)?, &claims[0], key.as_deref(), fresh)
+        }
+        Command::Verify { claims, key, fresh } => {
+            train::verify(&Store::open(dir)?, &claims, key.as_deref(), fresh)
         }
         Command::Approve { claim, key, note } => {
             verify::approve(&Store::open(dir)?, &claim, key.as_deref(), &note)
         }
-        Command::Merge { claim } => merge::merge(&Store::open(dir)?, &claim),
+        Command::Merge { claims } => merge::merge(&Store::open(dir)?, &claims),
         Command::Observe { key, oracle, rollback } => {
             drift::observe(&Store::open(dir)?, key.as_deref(), oracle, rollback)
         }
