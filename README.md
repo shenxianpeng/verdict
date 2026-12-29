@@ -79,6 +79,9 @@ otherwise miss a new header that hides an old one.
 Exit code: 0 queued or accepted, 1 refused, 2 wrong use, 4 you are asked to
 repair main, 5 not now, try again later.
 
+Agents that work in other clones can hand in changes too, to [a service](docs/hub.md)
+that `temsel hub` runs. So far it says whether a change is good, and merges nothing.
+
 ## Limits
 
 - What is not a file is not seen: the clock, random numbers, the number of

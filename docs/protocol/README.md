@@ -3,7 +3,7 @@
 Draft: fields may still change until it is released. `temsel --protocol 1 ...`, or
 `TEMSEL_PROTOCOL=1`, gives it for `run`, `submit` and `wait`, and for a wrong
 request. The gate does not exist yet, so these are never sent so far: `stopped`,
-`needs_approval`, `add_test` and `seen`.
+`add_test` and `seen`.
 
 Each answer is one JSON object, the same on the command line and over MCP:
 [schema](temsel-1.schema.json), [examples](examples).
@@ -33,10 +33,10 @@ change leaves out what the agent chose itself, such as `--agent` and `--topic`.
 
 | `result` | Meaning | `retryable` | Action | Exit code |
 |---|---|---|---|---|
-| `passed` | Every check passed, or is flaky | false | `done` | 0 |
+| `passed` | Every check passed, or is flaky. From [the service](../hub.md): the change is good, and it was not merged | false | `done` | 0 |
 | `failed` | The change broke a check | false | `fix` | 1 |
 | `base_broken` | The base revision fails in the same way | false | `leave` | 4 |
-| `unknown` | No answer, as after a timeout | true | `retry` | 3 |
+| `unknown` | No answer, as after a timeout, or because the service cannot be reached | true | `retry` | 3 |
 | `queued` | Handed in, no answer yet | true | `wait` | 0 from submit, 5 from wait |
 | `busy` | Not handed in, too many wait already | true | `retry` | 5 |
 | `accepted` | Merged | false | `done` | 0 |
