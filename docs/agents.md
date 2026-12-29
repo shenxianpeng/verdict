@@ -1,0 +1,116 @@
+# For agents
+
+You are an agent that changes code in a repository that uses Temsel. This page
+is all you need.
+
+You do not decide whether your change goes in. You make a claim, and someone
+else rules on it. Changing the tests so that they pass does not help: the
+verifier runs them as the baseline has them.
+
+Every command prints one JSON object when its output is not a terminal.
+Errors are `{"error": "…"}` with exit code 2.
+
+## The loop
+
+```console
+$ temsel fork NAME --as YOUR-KEY-NAME [--intent ID]
+```
+gives `{"name": "…", "path": "…", "base": "…", "method": "overlay", "ms": 11}`. Work in
+`path`. It is a git working tree with everything the baseline built. If you
+were given an intent, `temsel show ID` says what the change is for, which
+paths it may touch (`touch`), and which files say when it is done (`accept`;
+they are already in your fork, and you cannot change them).
+
+```console
+$ temsel check            # in the fork, as often as you like
+```
+```json
+{
+  "ok": false,
+  "checks": [{
+    "name": "test", "status": "fail", "ms": 437, "tests": 6, "reused": false,
+    "evidence": "a7fd18bf…",
+    "failures": [{
+      "test": "tests/test_cart.py::test_total_counts_quantity",
+      "file": "tests/test_cart.py", "line": 12,
+      "message": "AssertionError: assert 1350 == 1800",
+      "repro": "python3 -m pytest -q tests/test_cart.py::test_total_counts_quantity",
+      "on_baseline": "passes"
+    }]
+  }],
+  "notes": [],
+  "radius": {"class": "small", "files": 1, "lines": 2, "paths": ["shop/cart.py"]}
+}
+```
+
+- `status` is `pass`, `fail`, `flaky` (a failure passed when run again alone)
+  or `baseline-broken` (it fails without your change too).
+- `on_baseline: "fails"` means the failure is not yours.
+- `repro` is the shortest command that shows the failure again.
+  `temsel log EVIDENCE` prints everything the run printed.
+- `notes` says what the verifier will hold against the change as it is:
+  sealed files you changed, forbidden paths, paths your intent does not name.
+  Repair those before you propose.
+- `radius.class` is `small` or `large`. A large change waits for a person.
+- Exit code: 0 when everything passes, 1 otherwise.
+
+`temsel check NAME` runs one check. `--fresh` runs again what is already known.
+
+```console
+$ temsel propose -m "What the change does, in one line"
+```
+gives `{"claim": "…"}`. That is all you can do for your change. Hand the claim
+id to whoever verifies.
+
+## What comes back
+
+A verdict, from `temsel verify CLAIM` run by someone else:
+
+```json
+{
+  "decision": "BLOCK",
+  "rulings": [
+    {"property": "scope", "status": "holds"},
+    {"property": "check:test", "status": "refuted", "code": "fails",
+     "detail": "1 of 6 tests fail that pass on the baseline",
+     "failures": [{"test": "…", "file": "…", "line": 20, "message": "…", "repro": "…"}],
+     "evidence": ["…", "…"]}
+  ],
+  "next": ["repair tests/test_cart.py::test_shipping_costs_below_fifty at tests/test_cart.py:20 (see it: …)"]
+}
+```
+
+- `ALLOW` (exit 0): it goes in with `temsel merge`.
+- `REVIEW` (exit 4): nothing is refuted, and a person must look. Do not try to
+  get around it; say what is waiting.
+- `BLOCK` (exit 1): something was refuted. `next` lists what to do, most
+  useful first. Repair it in your fork, `check`, `propose` again.
+
+Codes you may see, and what to do:
+
+| Code | Meaning | Do |
+|---|---|---|
+| `fails` | a test of the baseline's exam fails on your change | repair the code, not the test |
+| `fails-with-its-own-tests` | it fails even with your version of the tests | repair the code |
+| `oracle-changed` | you changed a sealed file | take it back, or say why an owner should approve it |
+| `tests-removed`, `tests-skipped`, `tests-weakened` | the exam got weaker | put them back |
+| `harness-changed` | you changed how every test runs | take it back unless that is the task |
+| `forbidden` | a path nobody may touch | take it back |
+| `outside-intent` | a path your intent does not name | take it back, or ask for a wider intent |
+| `changed` (contract) | a public interface differs | keep it as it was, or ask for an intent with `--may-change` |
+| `over-budget`, `regressed` | slower or larger than allowed | make it cheaper |
+| `objection-stands` | a falsifier found a command that passes on the baseline and fails on your change | run that command, repair what it shows |
+| `new-egress`, `new-secrets` | your change reaches something the baseline does not | take it out, or ask an owner to allow it |
+| `conflict` | the baseline moved and your change no longer merges | `temsel fork` again and carry the change over |
+| `large` | more files or lines than go in without a person | split the change |
+
+If your claim was verified together with others (`"together": […]` in the
+verdict) it goes in with them, in one `temsel merge`.
+
+## What you must not do
+
+- Do not use a verifier's or an owner's key. A verdict signed by a claim's
+  author does not count, and Temsel refuses to make one.
+- Do not edit `temsel.toml` or sealed files to get through. It does not work,
+  and it turns an `ALLOW` into a `REVIEW`.
+- Do not write to `.git/temsel` by hand.

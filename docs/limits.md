@@ -1,0 +1,97 @@
+# Limits
+
+What Temsel does not do, or does not do yet, said plainly.
+
+## The wall between author and verifier
+
+The rule that an author cannot rule on its own claim is enforced by
+signatures: a verdict counts only from a key that the baseline's
+`temsel.toml` lists as a verifier and that did not sign the claim.
+
+That is only as strong as the wall around the verifier's private key. Keys are
+files in `~/.config/temsel/keys` (or `$TEMSEL_HOME/keys`, or `$TEMSEL_KEY`).
+On Linux, commands that Temsel runs (the tests of a change) cannot read them.
+An agent that runs as the same user as the verifier can. So:
+
+- For agents you trust to be careless but not hostile, one account is fine.
+- For anything else, run the verifier as another user or on another machine,
+  and give authors only their own key.
+
+There is no service that does this for you yet.
+
+## What "nothing refuted" means
+
+`ALLOW` says: the sealed oracle passed when someone else ran it, the behaviour
+that the oracle names did not differ from the baseline's, the change is small,
+and nothing that tried to refute it could. It does not say the change is
+right. An oracle with weak tests lets weak changes in; Temsel makes sure the
+author cannot weaken it further, and shows when it tries.
+
+Tests that live inside source files (Rust's `#[cfg(test)]` modules, doctests)
+are outside the sealed paths unless you seal those files, which would stop
+all work on them. For those Temsel only notices tests that disappear or are
+skipped, and lines with assertions that go.
+
+## Watching
+
+- Only Linux (x86_64, aarch64) can note what a command connects to and which
+  files it opens. On macOS these rulings are `unknown`, so a verdict is
+  `REVIEW` at best unless `[policy] allow_unwatched = true`. `temsel doctor`
+  says what a machine can do.
+- Watching sees attempts to connect and to open, not what was sent. A change
+  that sends other data to an address the baseline already uses is not seen.
+- A name that is looked up is noted as `dns`, not by name.
+- One watcher fits into a tree of processes. A check that itself runs Temsel
+  with watching, or another tool that uses seccomp's user notification, cannot
+  be watched from outside at the same time.
+- Looking at every opened file costs time where tests start many small
+  programs: 15.1 s against 10.1 s on Temsel's own suite (which starts git
+  several thousand times), 3.0 s against 2.6 s on a pytest suite of 664 tests.
+  `[env] watch_files = false` brings that to about 3%; the machine's secrets
+  stay out of reach, attempts to read them are no longer noted, and the ruling
+  says `out-of-reach`.
+- Secrets in files inside the repository (`.env`, `*.pem`, `*.key`, …) are
+  noticed when a run opens one that was there before the run. A file a run
+  makes for itself is not a secret.
+
+## Forks
+
+- With root on Linux a fork is an overlay mount: tens of milliseconds for any
+  size (a 484 MB environment: 25 ms). Without root it is a reflink copy where
+  the file system has them (btrfs, xfs), else a plain copy (the same 484 MB:
+  0.3 s). On macOS it is `clonefile`.
+- Every fork's commands run at one path (`.git/temsel/at`), so that what the
+  baseline built (which often has its own path inside) still works. That
+  needs Linux. Elsewhere a fork starts with the files of the tree only and
+  builds for itself, unless `[env] movable = true`.
+- Overlay forks are mounts. Remove them with `temsel drop NAME`, not `rm -rf`.
+  After a restart they are mounted again when Temsel next looks at them.
+- The first check in a new fork reads every file once to tell git that
+  nothing changed.
+
+## Environment
+
+The environment of a snapshot is the system, the processor and the output of
+the commands in `[env] probe`. It is not a container image. Two machines with
+the same probe output and different libraries are, to Temsel, the same
+environment. Pin what matters in `probe`.
+
+## Many agents
+
+`temsel verify A B C …` runs the oracle on all of them together and halves on
+failure. Changes that need a person (sealed files, large radius, an intent
+that lets an interface change) are not taken along and are verified alone.
+After a merge, every earlier verdict is against an old baseline and has to be
+asked again; where a check names its `inputs`, what the merge did not touch is
+answered from what is known.
+
+There is no queue that does this by itself. Something has to call
+`temsel verify` and `temsel merge`: a person, a script, or the agent
+framework that started the agents.
+
+## Not there yet
+
+- A service: remote submit, a shared store, verdicts on pull requests.
+- Garbage collection of old objects and logs.
+- Windows.
+- Git trees are named by SHA-1, as in git. Temsel's own objects use BLAKE3.

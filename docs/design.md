@@ -51,18 +51,66 @@ Intents, claims, evidence and verdicts are signed with Ed25519 keys.
 
 ## The loop
 
-1. A task comes in; the intent is sealed.
-2. An environment is forked from the baseline.
-3. The author works in the fork; failures come back as structured results, in seconds.
-4. When the author proposes the change, another identity runs the sealed
-   oracle again and looks for weakened tests.
+1. A task comes in; the intent is sealed (`temsel intent`).
+2. An environment is forked from the baseline (`temsel fork`).
+3. The author works in the fork; failures come back as structured results, in
+   seconds (`temsel check`).
+4. When the author proposes the change (`temsel propose`), another identity
+   runs the sealed oracle again and looks for weakened tests (`temsel verify`).
 5. The behaviour is compared with the baseline: test results, contracts,
    budgets, secrets and network use.
 6. A small radius and a verifier that could not refute it: it goes in, and is
-   the new baseline. Otherwise it stops.
+   the new baseline (`temsel merge`). Otherwise it stops.
 
-After the merge, the same claims are checked again on the baseline, and a
-refuted one moves the baseline back.
+After the merge, the same claims are checked again on the baseline
+(`temsel observe`), and a refuted one moves the baseline back.
+
+## Four layers
+
+**Intent.** The oracle is `temsel.toml` and the sealed files, as the baseline
+has them, plus the tests an owner sealed into the intent. The author reads all
+of it and can change none of it. A change to the oracle is itself a change:
+it is judged against the old oracle, gets `REVIEW`, and an owner decides.
+
+**Workspace.** A snapshot is a git tree and an environment hash. Beside each
+tree that was once checked, Temsel keeps a warm directory: the files and
+whatever the oracle built there. A fork is that directory, shared: an overlay
+mount on Linux with root, a reflink or `clonefile` copy elsewhere. So a fork
+costs milliseconds, and an agent starts with the baseline already built.
+Commands of every fork run at one path, in a mount namespace of their own, so
+that build outputs with paths inside them stay valid.
+
+**Evidence.** A run is parsed into tests, failures with place and message,
+the shortest command that shows each failure again, and what the run reached.
+Its key is the hash of the question, so twenty agents that ask the same thing
+get one run. A verdict compares the change's evidence with the baseline's:
+only what differs is the change's doing.
+
+**Policy.** How much a change can break decides how much autonomy it gets.
+Small, with nothing refuted and nothing unknown: in, with no person. Touching
+the oracle, large, or reaching something new: a person. Refuted: back to the
+author. After the merge the baseline is one more claim, asked again by probes;
+canary and rollback are that claim failing later.
+
+## Many at once
+
+Two changes can each be fine and be wrong together, with no conflict in the
+text. A verdict is therefore always about the tree that would land: the change
+merged with the baseline as it is at that moment, and it stops counting when
+the baseline moves.
+
+To keep that from making every agent wait for every other, claims can be
+verified as one: put on top of each other, the oracle run once on the result,
+and halved where it does not hold until the claim that breaks it is found.
+Each of the others gets a verdict that names its companions, and they land
+together.
+
+## Trust
+
+`temsel.toml` in the baseline lists the keys of owners and verifiers. Nothing
+else gives a key any power, and a change cannot add its own author there
+without an owner approving that change. A verdict, an approval, a rollback:
+each is an object signed by a key, checked against that list when it is used.
 
 ## What Temsel is not
 

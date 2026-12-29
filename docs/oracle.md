@@ -1,0 +1,164 @@
+# The oracle: `temsel.toml`
+
+One file at the root of the repository says what every change is held to, how
+much a change may touch without a person, and whose word counts.
+
+It is **always read from the baseline**, never from the change that is being
+judged. A change to this file changes nothing about its own verdict; it is a
+proposal to change the oracle, gets `REVIEW`, and takes effect once an owner
+approved it and it was merged.
+
+`temsel init` writes a first version from what the repository holds. Read it
+before you commit it.
+
+```toml
+[oracle]
+# The exam. The verifier takes these files from the baseline, whatever a
+# change did to them. A change to one of them needs an owner.
+sealed = ["tests", "**/*_test.go"]
+# Paths that no change may touch. Touching one is BLOCK.
+forbidden = ["deploy", ".github"]
+
+# What is run. Any number of these.
+[[check]]
+name = "test"
+run = "python3 -m pytest -q -rA"   # by `sh -c`, at the root of the tree
+format = "auto"                    # cargo, pytest, go, tap, junit:PATH, or auto
+timeout = 600                      # seconds
+inputs = ["src/**", "tests/**"]    # what it reads; empty means the whole tree
+one = "python3 -m pytest -q {}"    # how to run one test alone, to see a failure again
+
+# An interface that must stay as it is: the output of a command, or a file.
+[[contract]]
+name = "api"
+run = "python3 api.py"             # or: file = "openapi.json"
+mode = "strict"                    # or additive: new lines are let in, none may go
+
+# A measure with a limit.
+[[budget]]
+name = "startup"
+run = "./target/release/app --version"
+prepare = "cargo build --release"  # run first, not measured
+measure = "time"                   # milliseconds it takes; or stdout: the last number it prints
+runs = 5                           # the median counts
+max = 200                          # never more than this
+max_regress = 10                   # nor this many percent more than the baseline, measured now
+
+# Anything else that tries to refute a change. See below.
+[[falsifier]]
+name = "fuzz"
+run = "tools/fuzz-diff.sh"
+
+# Asked again and again after the merge: `temsel observe`.
+[[probe]]
+name = "health"
+run = "curl -fsS https://example.org/health"
+# measure = "time"; max = 300
+
+[env]
+# Commands whose output is part of the environment that a result belongs to.
+probe = ["python3 --version"]
+# Variables a command gets, besides PATH, HOME, LANG, TERM, TMPDIR, USER.
+pass = ["DATABASE_URL"]
+# Variables that are secrets. A command gets them, and that is noted.
+secrets = ["NPM_TOKEN"]
+# Places of secrets that commands may use, as paths from the root.
+secret_files = ["home/ci/.npmrc"]
+# Addresses a change may newly reach, as they are noted.
+egress = ["10.0.0.5:5432", "dns"]
+# Whether commands have a network at all. Without one, an attempt fails and is noted.
+network = false
+# Look at every file a command opens. Costs time where many small programs start.
+watch_files = true
+# What is built here still works when its directory is moved (only matters off Linux).
+movable = false
+
+[policy]
+# A change this small, with nothing refuted and nothing unknown, goes in with no person looking.
+allow_files = 10
+allow_lines = 400
+# Every changed path must be under one of these. Empty: any.
+allow_paths = []
+# Let a change in although its runs could not be watched (macOS).
+allow_unwatched = false
+# Let in alone only changes whose intent an owner sealed.
+owner_intent = false
+
+[trust]
+# Owners seal the exam, approve what needs review, move the baseline by hand.
+owners = ["ed25519:…"]
+# Verifiers rule on claims. The author of a change never rules on it, whatever is listed here.
+verifiers = ["ed25519:…"]
+
+[merge]
+# This branch follows the baseline when a change is let in.
+branch = "main"
+```
+
+Unknown keys are an error, so a typing mistake does not silently weaken the oracle.
+
+## How a check is read
+
+The output of a check is parsed into tests with their results. Temsel reads
+`cargo test`, pytest (`-rA` gives every test by name), `go test` as text and
+as JSON, TAP, and JUnit XML (`format = "junit:report.xml"`). Where it knows no
+names, a command that exits with something else than 0 is one failure, with
+the first `path:line` of its output.
+
+Each failure has the test, the file and line, the message, and the shortest
+command that shows it again. Up to three failures of a run are run once more,
+alone: one that passes then is **flaky**, is said to be so, and is never kept
+as a pass.
+
+A check's result belongs to the files it read and the environment it ran in.
+With `inputs`, a change that touches none of them is answered from what is
+known, by anyone who asks.
+
+## What the verifier holds against a change, beyond its tests
+
+- **Sealed files** are restored from the baseline before the oracle runs. If
+  the change has its own version, the oracle runs a second time with it, and
+  both must hold; the change still needs an owner.
+- **Tests that are gone or skipped** compared with the baseline, and test files
+  with fewer assertions, are `unknown`: a person looks.
+- **Files that change how every test runs** (`conftest.py`, `pytest.ini`,
+  `tox.ini`, `setup.cfg`, `jest.config.*`, `vitest.config.*`, `.mocharc*`,
+  `build.rs`, `sitecustomize.py`, …) are `unknown`.
+- **Contracts** are compared line by line with the baseline's. A difference is
+  refuted unless an owner sealed an intent with `--may-change NAME`.
+- **Budgets** are measured on the change and, before anything is blamed, again
+  on the baseline on the same machine.
+- **Egress and secrets**: every address a run tries to connect to and every
+  secret it opens is noted; what the baseline's runs did not reach is refuted
+  unless `[env] egress` or `secret_files` names it. On Linux the places where
+  secrets are kept (`~/.ssh`, `~/.aws`, `~/.config/gh`, Temsel's own keys, …)
+  are not there for a command at all.
+
+## Falsifiers
+
+A falsifier is any program that tries to break a change: a fuzzer, a
+differential tester, a model that writes tests. It never says "pass", and what
+it says settles nothing. It can only object, with a command:
+
+```json
+{"run": "python3 -m pytest -q extra/test_edge.py", "files": {"extra/test_edge.py": "…"}, "why": "empty carts"}
+```
+
+One such line per objection goes to the file named by `$TEMSEL_OBJECTIONS`.
+The falsifier is given `$TEMSEL_BASELINE` and `$TEMSEL_CHANGE` (two
+directories), `$TEMSEL_DIFF` (a file) and `$TEMSEL_GOAL`. Temsel then puts the
+files in place and runs the command itself: it must succeed on the baseline
+and fail on the change, twice. Only then is the change refuted, and the
+command is the evidence. A falsifier that crashes or times out makes the
+ruling `unknown`, not `holds`. At most five objections of each are tried.
+
+This is where a model belongs in Temsel: it may look for what is wrong, and
+what it finds has to be something that anyone can run again.
+
+## After the merge
+
+`temsel observe` runs the probes against the baseline (with `--oracle`, the
+checks too) and writes what it finds as claims with evidence, like any other.
+With `--rollback`, a refuted one moves the baseline back to what it was before
+its last move, by a new commit; nothing is rewritten. `temsel rollback` does
+the same by hand, for an owner.

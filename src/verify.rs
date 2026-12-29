@@ -506,8 +506,12 @@ pub fn rule_on_checks(
                 .rule(
                     &property,
                     Status::Holds,
-                    "",
-                    format!("{} tests", now.tests.len().max(now.count as usize)),
+                    if own_oracle { "with-its-own-tests" } else { "" },
+                    format!(
+                        "{} tests{}",
+                        now.tests.len().max(now.count as usize),
+                        if own_oracle { ", with the sealed files as the change has them" } else { "" }
+                    ),
                 )
                 .evidence = evidence.clone();
         }

@@ -289,7 +289,21 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
                 author::seal(&store, dir, author::IntentArgs { goal, accept, touch, may_change }, &signer)?;
             let mut value = serde_json::to_value(&intent)?;
             value["intent"] = json!(id);
-            Ok(Answer::new(value, id))
+            let mut text = format!("intent {} sealed by {}: {}", short(&id), signer.name, intent.goal);
+            if !intent.accept.is_empty() {
+                text.push_str(&format!(
+                    "\n  done when these pass: {}",
+                    intent.accept.keys().cloned().collect::<Vec<_>>().join(", ")
+                ));
+            }
+            if !intent.touch.is_empty() {
+                text.push_str(&format!("\n  may touch only: {}", intent.touch.join(", ")));
+            }
+            if !intent.may_change.is_empty() {
+                text.push_str(&format!("\n  may change the interface: {}", intent.may_change.join(", ")));
+            }
+            text.push_str(&format!("\nnext: temsel fork --intent {}", short(&id)));
+            Ok(Answer::new(value, text))
         }
         Command::Check { names, fresh } => author::check(&Store::open(dir)?, dir, &names, fresh),
         Command::Propose { note } => verify::propose(&Store::open(dir)?, dir, &note),
