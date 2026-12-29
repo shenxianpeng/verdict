@@ -18,9 +18,24 @@ The change is judged as it would be after a merge with main.
 This program, `temsel.toml` and the engine come from main, not from the change.
 Flaky, unknown, or broken on main: not merged.
 
+## Several changes at once
+
+`gate.py batch` judges up to 16 changes together, and each gets an answer of
+its own:
+
+1. The checks and tests run on the sum of all. If a test fails, halving finds the
+   change that broke it. That one is run alone, and is told only what it breaks
+   alone. This goes on until the others pass.
+2. Points 2 and 3 above are tried on each change by itself.
+3. The sum of those that are left is run again, from nothing if one is strict. It
+   must pass, and is the commit that would be merged.
+
+`later` is the answer for a change that conflicts with another in the batch, or
+fails only together with one. It is not its fault, and it is judged in the next.
+
 **A test got weaker** when a test of main does not run any more, an item in a
 test file or a `mod tests` is not there as it was, the tests of main fail with
-the change, or a new line such as `#[ignore]` or `#[allow]` switches a check
+the change (tried only if one of them was touched), or a new line such as `#[ignore]` or `#[allow]` switches a check
 off. New tests are free.
 
 **The tests notice** is tried in three ways, one fault at a time, on each
@@ -31,7 +46,10 @@ changed place:
 - the place is taken back to what it was. This does not count if the program
   that comes out is the same, byte for byte, as after renaming a variable.
 
-If all tests still pass, the change is refused, and told the line and the fault.
+The tests that came with the change run first, then those that noticed a fault in
+that file before. The first that fails ends the run. If all tests still pass, the
+change is refused, and told the line and the fault. The faults not tried yet are
+not tried any more.
 More than 50 faults: split the change. `--exempt` skips a fault that changes
 nothing, but then a person must agree.
 
