@@ -1,12 +1,15 @@
 # The protocol between Temsel and agents, version 1
 
 Draft: fields may still change until it is released. `temsel --protocol 1 ...`, or
-`TEMSEL_PROTOCOL=1`, gives it for `run`, `submit` and `wait`, and for a wrong
+`TEMSEL_PROTOCOL=1`, gives it for `run`, `submit`, `wait` and `watch`, and for a wrong
 request. The gate does not exist yet, so these are never sent so far: `stopped`,
 `add_test` and `seen`.
 
 Each answer is one JSON object, the same on the command line and over MCP:
-[schema](temsel-1.schema.json), [examples](examples).
+[schema](temsel-1.schema.json), [examples](examples). `watch` and `submit --watch`
+print one for each answer, each in a line of its own, when it comes. So an agent
+can run them [in the background](../hub.md#be-told-and-do-other-work-meanwhile)
+and need not ask again.
 
 ## The least an agent must do
 
@@ -123,8 +126,9 @@ The schema is their `outputSchema`. `next` then has `tool` and `arguments` in
 place of `command`.
 
 Only `result: "error"` sets `isError`. A failed check is an answer, not an error.
-`wait` returns `queued` after at most 50 seconds, since many clients give up after
-60. `run` returns when the checks are done; for long ones, `submit` and `wait`.
+`wait` returns `queued` after 50 seconds, since many clients give up after 60. With
+a client that lets long calls go on in the background, ask once with `seconds`, at
+most 1500. `run` returns when the checks are done; for long ones, `submit` and `wait`.
 
 ## Versions
 

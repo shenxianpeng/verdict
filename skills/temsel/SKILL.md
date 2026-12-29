@@ -20,12 +20,18 @@ gives fixed answers, not an agent to talk to.
 | `temsel wait c-42` | `wait` | The answer to a change that was handed in |
 | `temsel log ID` | `log` | The full log of a check, by the id in an answer |
 
+To be told the answer instead of asking for it, start
+`temsel submit --agent NAME --watch` in the background and do other work. It prints
+the answer in a line of its own as soon as it is there, and ends. For changes that
+were handed in before: `temsel watch c-42 c-43`. Without a program that tells you
+when a command in the background ends, use `wait`.
+
 `submit` puts a change in a queue inside this clone, which its git worktrees
 share. It is answered while `temsel serve` runs there, which is started by whoever
 looks after the repository. Accepted changes are merged into `refs/temsel/next`,
 not into `main`. If nobody runs `temsel serve`, use `run`.
 
-With a service, `submit`, `wait` and `log` ask it instead, from any clone. It says
+With a service, `submit`, `wait`, `watch` and `log` ask it instead, from any clone. It says
 whether the change is good on top of the `main` of now, and merges nothing: after
 `passed`, the change still has to get into `main` in the usual way.
 
@@ -38,7 +44,7 @@ $ cargo install --locked --git https://github.com/temsel/temsel
 ```
 
 **Command line.** Add `--protocol 1`, or set `TEMSEL_PROTOCOL=1`, to get one JSON
-object from `run`, `submit` and `wait`:
+object from `run`, `submit`, `wait` and `watch`:
 
 ```console
 $ temsel --protocol 1 run

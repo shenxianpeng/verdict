@@ -10,6 +10,7 @@ use crate::{LONGEST_INTENT, inputs, number, queue_of, workspace};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -24,6 +25,8 @@ use tiny_http::{Method, Request, Response};
 const LARGEST: u64 = 32 << 20;
 /// Seconds that one request may wait for an answer.
 const LONGEST_WAIT: u64 = 50;
+/// Changes that one request may ask about.
+pub const TOGETHER: usize = 100;
 /// Requests at the same time, most of which only wait.
 const REQUESTS: usize = 512;
 /// Letters of a name.
@@ -223,6 +226,8 @@ impl Hub {
         let url = request.url().to_string();
         let (path, query) = url.split_once('?').unwrap_or((&url, ""));
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let given = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='));
+        let wait = || Duration::from_secs(LONGEST_WAIT.min(given("wait").and_then(|seconds| seconds.parse().ok()).unwrap_or(0)));
         match (request.method(), parts.as_slice()) {
             (Method::Post, ["v1", "repos", owner, name, "changes"]) => {
                 if format!("{owner}/{name}") != self.name {
@@ -230,10 +235,8 @@ impl Hub {
                 }
                 self.submit(queue, request, &token)
             }
-            (Method::Get, ["v1", "changes", id]) => {
-                let wait = query.split('&').find_map(|pair| pair.strip_prefix("wait=")).and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
-                self.wait(&queue, id, &token.name, Duration::from_secs(LONGEST_WAIT.min(wait)))
-            }
+            (Method::Get, ["v1", "changes", id]) => self.wait(&queue, id, &token.name, wait()),
+            (Method::Get, ["v1", "answers"]) => self.answers(&queue, given("of").unwrap_or_default(), &token.name, wait()),
             (Method::Get, ["v1", "logs", id]) => match crate::log_of(&self.repo, id) {
                 Ok(file) => Ok(Said::File(file)),
                 Err(error) => wrong(404, error),
@@ -344,18 +347,49 @@ impl Hub {
         self.repo.commit_id(commit).map(|_| ())
     }
 
-    fn wait(&self, queue: &Queue, id: &str, token: &str, wait: Duration) -> Result<Said> {
+    /// A change that this token may ask about, and its agent. Or the refusal.
+    fn owned(&self, queue: &Queue, id: &str, token: &str) -> Result<std::result::Result<(i64, String), Said>> {
         let id = match number(id, "c-") {
             Ok(id) => id,
-            Err(error) => return wrong(400, error),
+            Err(error) => return wrong(400, error).map(Err),
         };
         // Whose it is, is not said either.
         let Some((agent, _)) = queue.reply(id)?.filter(|(agent, _)| agent.split_once('/').is_some_and(|(owner, _)| owner == token)) else {
-            return wrong(404, format!("no change c-{id}"));
+            return wrong(404, format!("no change c-{id}")).map(Err);
         };
+        Ok(Ok((id, agent)))
+    }
+
+    /// The answers that there are to these changes, or the first that comes.
+    fn answers(&self, queue: &Queue, of: &str, token: &str, wait: Duration) -> Result<Said> {
+        let (mut ids, mut agents) = (vec![], BTreeSet::new());
+        for id in of.split(',') {
+            if ids.len() == TOGETHER {
+                return wrong(400, format!("more than {TOGETHER} changes"));
+            }
+            match self.owned(queue, id, token)? {
+                Ok((id, agent)) => {
+                    ids.push(id);
+                    agents.insert(agent);
+                }
+                Err(refusal) => return Ok(refusal),
+            }
+        }
+        // Each time that is a write to the disk.
+        agents.iter().try_for_each(|agent| queue.saw(agent))?;
+        let answers = crate::answers(queue, &ids, &format!("origin/{}", self.base), Instant::now() + wait)?;
+        let answers = answers.iter().map(|(id, message)| about(queue, *id, message)).collect::<Result<Vec<_>>>()?;
+        Ok(Said::Json(200, json!({ "answers": answers })))
+    }
+
+    fn wait(&self, queue: &Queue, id: &str, token: &str, wait: Duration) -> Result<Said> {
+        let (id, agent) = match self.owned(queue, id, token)? {
+            Ok(owned) => owned,
+            Err(refusal) => return Ok(refusal),
+        };
+        queue.saw(&agent)?;
         let onto = format!("origin/{}", self.base);
         let end = Instant::now() + wait;
-        queue.saw(&agent)?;
         loop {
             let message = match crate::now(queue, id, &onto)? {
                 Some(message) => message,

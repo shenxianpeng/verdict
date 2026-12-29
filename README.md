@@ -70,6 +70,10 @@ c-42: REFUSED, it breaks test
   src/lib.rs:4:5: error[E0308]: mismatched types
 ```
 
+`temsel submit --watch`, started in the background, prints the answer as soon as it
+is there, so that the agent can go on with other work and
+[is told](docs/hub.md#be-told-and-do-other-work-meanwhile).
+
 `temsel serve` works through the queue. It merges a batch of changes, checks
 them as one, and accepts all of them, or finds out which ones to refuse.
 Accepted changes are on `refs/temsel/next`; `main` is only read.

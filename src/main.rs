@@ -24,9 +24,10 @@ use protocol::Message;
 use queue::{Claims, End, Incident, Queue, Reply, Submitted};
 use remote::Remote;
 use report::Finding;
+use serde_json::Value;
 use serve::Server;
 use snapshot::{Manifest, Repo};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -34,10 +35,10 @@ use std::time::{Duration, Instant};
 ///
 /// Exit code: 0 passed, 1 the change broke something, 2 wrong use,
 /// 3 unknown, 4 the base revision is broken in the same way.
-/// `submit` and `wait`: 0 accepted or queued, 1 refused, 2 wrong use,
+/// `submit`, `wait` and `watch`: 0 accepted or queued, 1 refused, 2 wrong use,
 /// 3 unknown, 4 everything waits for you to repair it, 5 not now, try again later.
 ///
-/// With TEMSEL_URL and TEMSEL_TOKEN set, `submit`, `wait`, `status` and `log`
+/// With TEMSEL_URL and TEMSEL_TOKEN set, `submit`, `wait`, `watch`, `status` and `log`
 /// ask the service there.
 #[derive(Parser)]
 #[command(version)]
@@ -84,6 +85,9 @@ enum Action {
         /// What the change is meant to do, in one sentence; kept as evidence only
         #[arg(long)]
         intent: Option<String>,
+        /// Do not end before the answer is there, and print it too, as `watch` does
+        #[arg(long)]
+        watch: bool,
     },
     /// Wait for the answer to a change, such as c-12
     Wait {
@@ -93,6 +97,18 @@ enum Action {
         timeout: u64,
         #[arg(long)]
         json: bool,
+    },
+    /// Print each answer as soon as it is there, and end after the last one
+    ///
+    /// To be run in the background, so that the agent can go on with other work
+    /// and is told. Ends early when the agent is asked to repair the base branch.
+    Watch {
+        /// Such as c-12
+        #[arg(required = true)]
+        changes: Vec<String>,
+        /// Seconds
+        #[arg(long, default_value_t = LONGEST_WATCH)]
+        timeout: u64,
     },
     /// Say what waits, and whether something is broken
     Status,
@@ -149,6 +165,8 @@ enum TokenAction {
 
 const WRONG_USE: u8 = 2;
 const LONGEST_INTENT: usize = 200;
+/// Seconds. Agents' own limits for work in the background begin at 30 minutes.
+const LONGEST_WATCH: u64 = 1500;
 
 fn main() -> ExitCode {
     let arguments = Arguments::try_parse().unwrap_or_else(|error| {
@@ -191,7 +209,7 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
     let repo = Repo::find(&std::env::current_dir()?)?;
     let engine = Engine::new(&repo)?;
     if let Some(remote) = Remote::find()?
-        && let Action::Submit { .. } | Action::Wait { .. } | Action::Status | Action::Log { .. } = action
+        && let Action::Submit { .. } | Action::Wait { .. } | Action::Watch { .. } | Action::Status | Action::Log { .. } = action
     {
         return ask(&remote, &repo, action, protocol);
     }
@@ -257,7 +275,7 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
             }
             Ok(if wrong == 0 { 0 } else { 3 })
         }
-        Action::Submit { agent, topic, rev, repairs, model, intent } => {
+        Action::Submit { agent, topic, rev, repairs, model, intent, watch } => {
             short(intent.as_deref())?;
             let repairs = repairs.map(|id| number(&id, "i-")).transpose()?;
             let mut queue = queue_of(&repo)?;
@@ -272,20 +290,27 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
             let submitted = queue.submit(&agent, &topic, &commit, repairs, &Claims { model, intent })?;
             if protocol {
                 say(&Message::submitted(&submitted));
-                return Ok(if matches!(submitted, Submitted::Queued { .. }) { 0 } else { TRY_LATER });
             }
             match submitted {
                 Submitted::Queued { id, ahead, seconds } => {
-                    println!("c-{id}: queued, {ahead} ahead, {}", soon(seconds));
-                    println!("  answer: temsel wait c-{id}");
-                    Ok(0)
+                    if !protocol {
+                        println!("c-{id}: queued, {ahead} ahead, {}", soon(seconds));
+                        println!("  answer: temsel wait c-{id}");
+                    }
+                    if watch { follow(vec![id], LONGEST_WATCH, protocol, |ids, end| here(&queue, ids, end)) } else { Ok(0) }
                 }
                 Submitted::TooMany { open, seconds } => {
-                    let open: Vec<_> = open.iter().map(|id| format!("c-{id}")).collect();
-                    println!("not queued: {} of your changes wait already ({}); try again in {}", open.len(), open.join(", "), soon(seconds));
+                    if !protocol {
+                        let open: Vec<_> = open.iter().map(|id| format!("c-{id}")).collect();
+                        println!("not queued: {} of your changes wait already ({}); try again in {}", open.len(), open.join(", "), soon(seconds));
+                    }
                     Ok(TRY_LATER)
                 }
             }
+        }
+        Action::Watch { changes, timeout } => {
+            let queue = queue_of(&repo)?;
+            follow(numbers(&changes)?, timeout, protocol, |ids, end| here(&queue, ids, end))
         }
         Action::Wait { change, timeout, json } => {
             let queue = queue_of(&repo)?;
@@ -367,12 +392,19 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
 fn ask(remote: &Remote, repo: &Repo, action: Action, protocol: bool) -> Result<u8> {
     use std::io::Write;
     let answer = match action {
-        Action::Submit { agent, topic, rev, repairs, model, intent } => {
+        Action::Submit { agent, topic, rev, repairs, model, intent, watch } => {
             short(intent.as_deref())?;
             let commit = handed_in(repo, rev.as_deref())?;
             let topic = topic.or_else(|| repo.branch()).unwrap_or_default();
-            remote.submit(repo, &Order { key: hub::random()?, agent, topic, commit, repairs, model, intent })?
+            let answer = remote.submit(repo, &Order { key: hub::random()?, agent, topic, commit, repairs, model, intent })?;
+            if watch && answer["result"] == "queued" {
+                show(&answer, protocol);
+                let id = number(answer["change"].as_str().unwrap_or_default(), "c-")?;
+                return follow(vec![id], LONGEST_WATCH, protocol, |ids, end| remote.answers(ids, end));
+            }
+            answer
         }
+        Action::Watch { changes, timeout } => return follow(numbers(&changes)?, timeout, protocol, |ids, end| remote.answers(ids, end)),
         Action::Wait { json: true, .. } => bail!("--json is not there with TEMSEL_URL; use --protocol 1"),
         Action::Wait { change, timeout, .. } => remote.wait(number(&change, "c-")?, timeout)?,
         // A log of `run` is here, and one of the service is not.
@@ -388,12 +420,62 @@ fn ask(remote: &Remote, repo: &Repo, action: Action, protocol: bool) -> Result<u
             return Ok(0);
         }
     };
-    if protocol {
-        println!("{answer}")
-    } else {
-        remote::print(&answer)
-    }
+    show(&answer, protocol);
     Ok(remote::exit_code(&answer))
+}
+
+fn show(answer: &Value, protocol: bool) {
+    if protocol { println!("{answer}") } else { remote::print(answer) }
+}
+
+/// Prints each answer when it comes. `ask` gives those that are there, and waits
+/// for one until the time it is given.
+fn follow(mut ids: Vec<i64>, seconds: u64, protocol: bool, ask: impl Fn(&[i64], Instant) -> Result<Vec<Value>>) -> Result<u8> {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    let mut code = 0;
+    while !ids.is_empty() {
+        let answers = ask(&ids, end)?;
+        // They say that there is none, and nothing comes after them.
+        let last = answers.is_empty() || answers.iter().any(|answer| answer["result"] == "repair" || answer["change"].is_null());
+        let mut asked = false;
+        for answer in &answers {
+            // One repair is asked for, however many changes wait for it.
+            if answer["result"] != "repair" || !std::mem::replace(&mut asked, true) {
+                show(answer, protocol);
+            }
+            ids.retain(|id| answer["change"] != format!("c-{id}"));
+            code = Some(remote::exit_code(answer)).filter(|code| *code != 0).unwrap_or(code);
+        }
+        if last {
+            for id in answers.is_empty().then_some(&ids).into_iter().flatten() {
+                show(&serde_json::to_value(Message::waits(*id, None))?, protocol);
+                code = TRY_LATER;
+            }
+            return Ok(code);
+        }
+    }
+    Ok(code)
+}
+
+/// What there is to tell about these changes. Waits for the first of it, until
+/// `end`, and is empty if nothing came.
+fn answers(queue: &Queue, ids: &[i64], onto: &str, end: Instant) -> Result<Vec<(i64, Message)>> {
+    loop {
+        let mut found = vec![];
+        for id in ids {
+            found.extend(now(queue, *id, onto)?.map(|message| (*id, message)));
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if !found.is_empty() || left.is_zero() {
+            return Ok(found);
+        }
+        std::thread::sleep(Duration::from_millis(500).min(left));
+    }
+}
+
+/// The same for a queue in this clone.
+fn here(queue: &Queue, ids: &[i64], end: Instant) -> Result<Vec<Value>> {
+    answers(queue, ids, serve::TIP, end)?.iter().map(|(_, message)| Ok(serde_json::to_value(message)?)).collect()
 }
 
 /// What to tell an agent about its change, if there is something. `onto` is what
@@ -444,6 +526,12 @@ const TRY_LATER: u8 = 5;
 fn queue_of(repo: &Repo) -> Result<Queue> {
     let _lock = workspace::lock(&repo.state.join("locks/open"), true)?;
     Queue::open(&repo.state.join("queue.db"))
+}
+
+/// Of changes, each once.
+fn numbers(ids: &[String]) -> Result<Vec<i64>> {
+    let ids: BTreeSet<i64> = ids.iter().map(|id| number(id, "c-")).collect::<Result<_>>()?;
+    Ok(ids.into_iter().collect())
 }
 
 fn number(id: &str, prefix: &str) -> Result<i64> {
