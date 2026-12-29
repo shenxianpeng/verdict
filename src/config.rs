@@ -154,7 +154,10 @@ pub struct Env {
     /// Variables that are secrets. A command gets them, and that is noted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
-    /// Hosts and ports that commands may reach: `host:443`, `10.0.0.5:5432`.
+    /// Files that are secrets, besides the ones Temsel knows of itself (keys in `~/.ssh`, `.env`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_files: Vec<String>,
+    /// Addresses that a change may newly reach, as they are noted: `10.0.0.5:5432`, `dns`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<String>,
     /// Whether commands have a network at all. Without one, an attempt fails and is noted.

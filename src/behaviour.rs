@@ -34,6 +34,8 @@ fn contract_evidence(session: &Session, contract: &Contract, dir: &Path, tree: &
         evidence.run = format!("cat {}", contract.file);
         match session.store.git.file(tree, &contract.file) {
             Some(bytes) => {
+                // Nothing ran, so there was nothing to watch.
+                evidence.watched = true;
                 evidence.exit = Some(0);
                 String::from_utf8_lossy(&bytes).to_string()
             }
@@ -75,6 +77,8 @@ pub fn rule_on_contracts(session: &mut Session, dir: &Path, tree: &str, may_chan
             }
         };
         let after = contract_evidence(session, contract, dir, tree)?;
+        session.now.push(after.clone());
+        session.was.push(before.clone());
         let evidence = vec![after.id.clone(), before.id.clone()];
         let (was, now) = (before.evidence.text.as_deref().unwrap_or(""), after.evidence.text.as_deref().unwrap_or(""));
         let removed = lines_only_in(was, now);
@@ -176,6 +180,8 @@ pub fn rule_on_budgets(session: &mut Session, dir: &Path, tree: &str) -> Result<
                 budget_evidence(session, budget, &base, &base_tree, true)?
             }
         };
+        session.now.push(after.clone());
+        session.was.push(before.clone());
         let evidence = vec![after.id.clone(), before.id.clone()];
         let (was, now) = (median(&before.evidence.samples), median(&after.evidence.samples));
         let unit = if budget.measure == "stdout" { "" } else { " ms" };
@@ -198,6 +204,45 @@ pub fn rule_on_budgets(session: &mut Session, dir: &Path, tree: &str) -> Result<
         ruling.evidence = evidence;
     }
     Ok(())
+}
+
+/// What the runs on the change reached that the runs on the baseline did not:
+/// addresses outside this machine, and secrets.
+pub fn rule_on_reach(session: &mut Session) {
+    if session.now.is_empty() {
+        return;
+    }
+    let unwatched = session.now.iter().chain(&session.was).any(|found| !found.evidence.watched);
+    if unwatched {
+        let (status, detail) = if session.config.policy.allow_unwatched {
+            (Status::Holds, "not watched, and the policy lets that in")
+        } else {
+            (Status::Unknown, "what the commands connect to and read could not be watched here; verify on Linux, or set allow_unwatched in [policy]")
+        };
+        session.rule("egress", status, "not-watched", detail);
+        session.rule("secrets", status, "not-watched", detail);
+        return;
+    }
+    let all = |runs: &[Found], pick: fn(&Evidence) -> &Vec<String>| -> std::collections::BTreeSet<String> { runs.iter().flat_map(|found| pick(&found.evidence).iter().cloned()).collect() };
+    let allowed = &session.config.env.egress;
+    let before = all(&session.was, |e| &e.egress);
+    let new: Vec<String> = all(&session.now, |e| &e.egress).into_iter().filter(|to| !before.contains(to) && !allowed.contains(to)).collect();
+    let evidence: Vec<String> = session.now.iter().filter(|f| f.evidence.egress.iter().any(|to| new.contains(to))).map(|f| f.id.clone()).collect();
+    if new.is_empty() {
+        session.rule("egress", Status::Holds, "", "");
+    } else {
+        session.next.push(format!("the change tries to reach {}: take that out, or have an owner add it to [env] egress", new.join(", ")));
+        session.rule("egress", Status::Refuted, "new-egress", format!("tries to reach what the baseline does not: {}", new.join(", "))).evidence = evidence;
+    }
+    let before = all(&session.was, |e| &e.secrets);
+    let new: Vec<String> = all(&session.now, |e| &e.secrets).into_iter().filter(|secret| !before.contains(secret)).collect();
+    let evidence: Vec<String> = session.now.iter().filter(|f| f.evidence.secrets.iter().any(|s| new.contains(s))).map(|f| f.id.clone()).collect();
+    if new.is_empty() {
+        session.rule("secrets", Status::Holds, "", "");
+    } else {
+        session.next.push(format!("the change reads secrets that the baseline does not: {}", new.join(", ")));
+        session.rule("secrets", Status::Refuted, "new-secrets", format!("reads what the baseline does not: {}", new.join(", "))).evidence = evidence;
+    }
 }
 
 #[cfg(test)]

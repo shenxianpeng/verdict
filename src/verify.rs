@@ -80,6 +80,9 @@ pub struct Session<'a> {
     /// The name of the verifier's key, and its own fork of the baseline, made when first needed.
     pub verifier: String,
     pub base_fork: Option<Fork>,
+    /// Everything that was run on the change, and on the baseline, for what the runs reached.
+    pub now: Vec<Found>,
+    pub was: Vec<Found>,
 }
 
 impl Session<'_> {
@@ -265,6 +268,7 @@ fn rule_on_checks(session: &mut Session, fork: &Fork, tree: &str, before: &[Foun
     let mut all = Vec::new();
     for (check, before) in session.config.checks.iter().zip(before) {
         let found = session.examiner.check(check, &fork.path, tree, &session.env)?;
+        session.now.push(found.clone());
         let property = format!("check:{}", check.name);
         let (now, was) = (&found.evidence, &before.evidence);
         let evidence = vec![found.id.clone(), before.id.clone()];
@@ -365,7 +369,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     let about = snapshot::environment(store, &config)?;
     let env = object::hash(&serde_json::to_vec(&about)?);
     let examiner = Examiner { store, config: &config, signer: &verifier, trusted: Some(config.trust.verifiers.clone()), fresh };
-    let mut session = Session { store, config: &config, baseline: &baseline, examiner, env, rulings: Vec::new(), next: Vec::new(), verifier: verifier.name.clone(), base_fork: None };
+    let mut session = Session { store, config: &config, baseline: &baseline, examiner, env, rulings: Vec::new(), next: Vec::new(), verifier: verifier.name.clone(), base_fork: None, now: Vec::new(), was: Vec::new() };
 
     let (intent, intent_by) = match &claim.intent {
         Some(intent) => {
@@ -413,6 +417,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     // 3. The sealed oracle, run by the verifier, on the change with the exam as the baseline has it.
     let exam = with_files(store, &land, &baseline.tree, &touched.sealed, &Default::default())?;
     let before = baseline_evidence(&mut session)?;
+    session.was.extend(before.iter().cloned());
     let name = format!("v-{}", short(&id));
     let fork = scratch(store, &baseline, &name, &exam, &verifier.name)?;
     let after = rule_on_checks(&mut session, &fork, &exam, &before, false)?;
@@ -437,6 +442,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
         crate::behaviour::rule_on_contracts(&mut session, &fork.path, &land, &may_change)?;
         crate::behaviour::rule_on_budgets(&mut session, &fork.path, &land)?;
     }
+    crate::behaviour::rule_on_reach(&mut session);
     if !accept.is_empty() && !session.rulings.iter().any(|r| r.status == Status::Refuted) {
         session.rule("done", Status::Holds, "", format!("the intent's own tests are in place: {}", accept.keys().cloned().collect::<Vec<_>>().join(", ")));
     }
@@ -572,7 +578,7 @@ pub fn establish(store: &Store, rev: &str, owner: &Identity, old: Option<&Baseli
     let (snapshot, _) = snapshot::make(store, &tree, about)?;
     let candidate = Baseline { snapshot, commit: commit.clone(), tree: tree.clone(), env: env.clone() };
     let examiner = Examiner { store, config: &config, signer: owner, trusted: Some(config.trust.verifiers.clone()), fresh: false };
-    let mut session = Session { store, config: &config, baseline: &candidate, examiner, env, rulings: Vec::new(), next: Vec::new(), verifier: owner.name.clone(), base_fork: None };
+    let mut session = Session { store, config: &config, baseline: &candidate, examiner, env, rulings: Vec::new(), next: Vec::new(), verifier: owner.name.clone(), base_fork: None, now: Vec::new(), was: Vec::new() };
     let found = if fork::has_warm(store, &tree) {
         let found = baseline_evidence(&mut session);
         session.done();

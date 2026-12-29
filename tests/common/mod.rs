@@ -31,7 +31,9 @@ impl Repo {
     pub fn oracle(files: &[(&str, &str)], oracle: &str) -> Self {
         let repo = Self::bare(files);
         let owner = repo.ok(&["id", "new", "owner"])["key"].as_str().unwrap().to_string();
-        repo.write("temsel.toml", &format!("{oracle}\n[trust]\nowners = [\"{owner}\"]\nverifiers = [\"{owner}\"]\n"));
+        // These tests are about other things than watching, which only Linux can do.
+        let policy = if oracle.contains("[policy]") { "" } else { "[policy]\nallow_unwatched = true\n" };
+        repo.write("temsel.toml", &format!("{oracle}\n{policy}[trust]\nowners = [\"{owner}\"]\nverifiers = [\"{owner}\"]\n"));
         repo.ok(&["init"]);
         repo.commit("the oracle");
         repo.ok(&["baseline", "HEAD", "--even-if-broken"]);

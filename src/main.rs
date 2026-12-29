@@ -18,6 +18,7 @@ mod scope;
 mod snapshot;
 mod store;
 mod verify;
+mod watch;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};

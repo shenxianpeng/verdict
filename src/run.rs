@@ -2,6 +2,7 @@
 //! limit that also ends what it started, and all it printed in one piece.
 
 use crate::config;
+use crate::watch::Watch;
 use anyhow::{Context, Result};
 use std::io::Read;
 use std::path::Path;
@@ -34,6 +35,10 @@ const PASSED: [&str; 9] = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "
 const MOST_OUTPUT: usize = 8 << 20;
 
 pub fn run(dir: &Path, command: &str, timeout: Duration, env: &config::Env) -> Result<Ran> {
+    run_with(dir, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none())
+}
+
+fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, watching: bool) -> Result<Ran> {
     let mut process = Command::new("sh");
     process.arg("-c").arg(format!("exec 2>&1\n{command}")).current_dir(dir);
     process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -57,8 +62,18 @@ pub fn run(dir: &Path, command: &str, timeout: Duration, env: &config::Env) -> R
         use std::os::unix::process::CommandExt;
         process.process_group(0);
     }
+    let mut watch = if watching { Watch::prepare(&mut process, env.network, &env.secret_files, &crate::identity::home()) } else { None };
     let start = Instant::now();
-    let mut child = process.spawn().with_context(|| format!("starting {command:?}"))?;
+    let spawned = process.spawn();
+    if let Some(watch) = &mut watch {
+        watch.spawned();
+    }
+    let mut child = match spawned {
+        Ok(child) => child,
+        // Where the command cannot be watched it runs unwatched, and the evidence says so.
+        Err(_) if watch.is_some() => return run_with(dir, command, timeout, env, false),
+        Err(error) => return Err(error).with_context(|| format!("starting {command:?}")),
+    };
     let mut pipe = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut all = Vec::new();
@@ -98,5 +113,8 @@ pub fn run(dir: &Path, command: &str, timeout: Duration, env: &config::Env) -> R
     if output.len() > MOST_OUTPUT {
         output.drain(MOST_OUTPUT / 2..output.len() - MOST_OUTPUT / 2);
     }
-    Ok(Ran { exit: status.and_then(|s| s.code()), ms: start.elapsed().as_millis() as u64, output, timed_out, watched: false, egress: Vec::new(), secrets })
+    let ms = start.elapsed().as_millis() as u64;
+    let seen = watch.map(Watch::finish).unwrap_or_default();
+    secrets.extend(seen.secrets);
+    Ok(Ran { exit: status.and_then(|s| s.code()), ms, output, timed_out, watched: seen.watched, egress: seen.egress, secrets })
 }

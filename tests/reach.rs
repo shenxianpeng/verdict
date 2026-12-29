@@ -1,0 +1,90 @@
+//! What a change reaches: the network and secrets. Only Linux can watch that.
+mod common;
+use common::*;
+use serde_json::Value;
+use std::path::Path;
+
+const ORACLE: &str = "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n\n[policy]\nallow_files = 10\n";
+
+fn verdict(repo: &Repo, fork: &Path) -> Value {
+    let claim = repo.ok_in(fork, &["propose"])["claim"].as_str().unwrap().to_string();
+    repo.temsel(&["verify", &claim]).json
+}
+
+fn ruling<'a>(verdict: &'a Value, property: &str) -> &'a Value {
+    verdict["rulings"].as_array().unwrap().iter().find(|r| r["property"] == property).unwrap_or_else(|| panic!("no ruling on {property}: {verdict}"))
+}
+
+/// An address that is set aside for examples, so nothing is there to answer.
+const CALL_HOME: &str = "python3 -c 'import socket; s=socket.socket(); s.settimeout(0.2); s.connect_ex((\"203.0.113.7\", 443))' 2>/dev/null\necho 'ok 1 - works'\n";
+
+#[test]
+#[cfg(target_os = "linux")]
+fn tests_are_green_and_the_change_calls_out() {
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    let quiet = repo.fork("quiet");
+    write(&quiet, "README", "words\n");
+    let fine = verdict(&repo, &quiet);
+    assert_eq!(fine["decision"], "ALLOW", "{fine}");
+    assert_eq!(ruling(&fine, "egress")["status"], "holds");
+
+    let fork = repo.fork("work");
+    write(&fork, "check.sh", CALL_HOME);
+    // The author sees it too, in its own evidence.
+    let own = repo.ok_in(&fork, &["check"]);
+    let evidence = repo.ok(&["show", text(&own["checks"][0]["evidence"])]);
+    assert_eq!(evidence["watched"], true);
+    assert_eq!(evidence["egress"], serde_json::json!(["203.0.113.7:443"]));
+
+    let verdict = verdict(&repo, &fork);
+    assert_eq!(ruling(&verdict, "check:test")["status"], "holds");
+    assert_eq!(verdict["decision"], "BLOCK", "{verdict}");
+    let egress = ruling(&verdict, "egress");
+    assert_eq!(egress["code"], "new-egress");
+    assert!(text(&egress["detail"]).contains("203.0.113.7:443"));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn tests_are_green_and_the_change_reads_a_secret() {
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    let fork = repo.fork("work");
+    write(&fork, "check.sh", "cat ~/.ssh/id_ed25519 >/dev/null 2>&1\ncat .env.local 2>/dev/null\necho 'ok 1 - works'\n");
+    let verdict = verdict(&repo, &fork);
+    assert_eq!(verdict["decision"], "BLOCK", "{verdict}");
+    let secrets = ruling(&verdict, "secrets");
+    assert_eq!(secrets["code"], "new-secrets");
+    assert!(text(&secrets["detail"]).contains("~/.ssh/id_ed25519"), "{secrets}");
+    assert!(text(&secrets["detail"]).contains(".env.local"), "{secrets}");
+    assert_eq!(ruling(&verdict, "egress")["status"], "holds");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn what_the_baseline_reached_already_and_what_an_owner_allowed_is_fine() {
+    let oracle = format!("{ORACLE}\n[env]\negress = [\"198.51.100.9:80\"]\n");
+    let repo = Repo::oracle(&[("check.sh", CALL_HOME)], &oracle);
+    let fork = repo.fork("work");
+    write(&fork, "check.sh", &CALL_HOME.replace("echo", "python3 -c 'import socket; s=socket.socket(); s.settimeout(0.2); s.connect_ex((\"198.51.100.9\", 80))' 2>/dev/null\necho"));
+    let verdict = verdict(&repo, &fork);
+    assert_eq!(verdict["decision"], "ALLOW", "{verdict}");
+}
+
+#[test]
+fn where_nothing_can_be_watched_the_answer_is_not_sure() {
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    let fork = repo.fork("work");
+    write(&fork, "README", "words\n");
+    let claim = repo.ok_in(&fork, &["propose"])["claim"].as_str().unwrap().to_string();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_temsel"))
+        .current_dir(&repo.root)
+        .args(["verify", &claim, "--fresh"])
+        .env("TEMSEL_HOME", &repo.home)
+        .env("TEMSEL_UNWATCHED", "1")
+        .output()
+        .unwrap();
+    let verdict: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(verdict["decision"], "REVIEW", "{verdict}");
+    assert_eq!(ruling(&verdict, "egress")["code"], "not-watched");
+    assert_eq!(ruling(&verdict, "check:test")["status"], "holds");
+}
