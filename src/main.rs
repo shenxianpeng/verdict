@@ -9,6 +9,7 @@ mod sandbox;
 mod serve;
 mod snapshot;
 mod store;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod trace;
 mod workspace;
 
@@ -146,6 +147,9 @@ fn act(action: Action, protocol: bool) -> Result<u8> {
     }
     if let Action::Mcp = action {
         return mcp::serve().map(|()| 0);
+    }
+    if let Action::Run { .. } | Action::Serve { .. } | Action::Audit { .. } = action {
+        sandbox::supported()?;
     }
     let repo = Repo::find(&std::env::current_dir()?)?;
     let engine = Engine::new(&repo)?;

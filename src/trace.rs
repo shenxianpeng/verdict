@@ -4,9 +4,6 @@
 //! Several threads do this, since a build stops here a million times. `ptrace`
 //! would need one thread for all, and would keep the command from using it.
 
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-compile_error!("verdict runs on x86_64 Linux only, for now");
-
 use crate::inputs::{Use, WORK};
 use anyhow::{Result, bail};
 use libc::{c_int, c_long, c_void, pid_t};

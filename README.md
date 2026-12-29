@@ -1,13 +1,19 @@
-# Verdict
+# Temsel
 
-A CI system for coding agents, not for people. Working name, early work.
+A CI system for coding agents, not for people. Early work.
 
-Verdict runs the checks of a repository in isolation, notes every file each
+The name comes from *temse*, an old English word for a sieve. The project was
+called Verdict until now. The repository, the command, `verdict.toml` and the
+other names below still are, and change later.
+
+Temsel runs the checks of a repository in isolation, notes every file each
 check read, and answers in a few lines: the change passed, the change broke
 something, the base revision was broken already, the check is flaky, or it
 cannot tell. A check whose inputs did not change is not run again.
 
-So far: the engine and the queue, on one x86_64 Linux machine.
+So far: the engine and the queue, on one x86_64 Linux machine. On other systems,
+such as macOS, it builds, but `run`, `serve` and `audit` only say that they
+cannot check anything there.
 
 ## Use
 
@@ -92,4 +98,5 @@ repair main, 5 not now, try again later.
 
 Plans and measurements: [step 1](docs/plan-step-1.md), [its results](docs/results-step-1.md),
 [step 2](docs/plan-step-2.md), [its results](docs/results-step-2.md),
-[step 3](docs/plan-step-3.md)
+[step 3](docs/plan-step-3.md).
+Changes to this repository are judged by [the gate](docs/gate.md), as a dry run.

@@ -1,5 +1,7 @@
 //! What docs/plan-step-2.md says of the queue, seen from the command line.
 
+#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
