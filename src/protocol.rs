@@ -278,14 +278,20 @@ impl Problem {
 /// The same for the same problem, whoever asks and wherever its line moved.
 /// docs/protocol says how it is made; another way needs another `v`.
 fn fingerprint(check: &str, place: Option<&str>, message: &str) -> String {
+    // Tools make up new names for these each time.
+    static MADE_UP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(^|[^\w./-])(?:/private)?(?:/var)?/tmp/[^\s:;,()\[\]<>'"`‘’“”]+|\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b"#).unwrap()
+    });
     static PLACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(?[\w./-]*[./][\w./-]*:\d+(?::\d+)?\)?").unwrap());
     static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
     static HOME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/(?:root|(?:home|Users)/[^/\s]+)/").unwrap());
     let text = match place {
         None => format!("check {check}"),
         Some(place) => {
-            let message = PLACES.replace_all(message, "");
-            let message = WORDS.replace_all(&message, |word: &regex::Captures| match word[0].starts_with(|c: char| c.is_ascii_digit()) {
+            let place = MADE_UP.replace_all(place, "${1}#");
+            let message = MADE_UP.replace_all(message, "${1}#");
+            let message = PLACES.replace_all(&message, "");
+            let message = WORDS.replace_all(&message, |word: &regex::Captures| match varies(&word[0]) {
                 true => "#".to_string(),
                 false => word[0].to_string(),
             });
@@ -299,6 +305,12 @@ fn fingerprint(check: &str, place: Option<&str>, message: &str) -> String {
 /// Runs one check, or all when verdict.toml itself is what fails.
 fn run(check: &str) -> Vec<&str> {
     if check == config::FILE { vec!["run"] } else { vec!["run", check] }
+}
+
+/// Whether a word is a number, or a hash or an id in hexadecimal.
+fn varies(word: &str) -> bool {
+    let digit = |c: char| c.is_ascii_digit();
+    word.starts_with(digit) || (word.len() >= 8 && word.contains(digit) && word.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn change(id: i64) -> String {
@@ -333,6 +345,10 @@ mod tests {
             (("a.c:1:2", "error: x"), ("a.c:9:4", "error: x")),
             (("a::b", "expected 1, got 2 (src/a.rs:9:5)"), ("a::b", "expected 1, got 3 (src/a.rs:11:5)")),
             (("a::b", "took 12ms at 0x7f"), ("a::b", "took 9ms at 0x80")),
+            (("a::b", "no /var/tmp/.tmpDejSO1/x, log a78692c3b7"), ("a::b", "no /var/tmp/.tmpQ2b/x, log f00d1234ab")),
+            (("a::b", "no '/tmp/tmpab_c/x'"), ("a::b", "no '/tmp/tmpzz_9/x'")),
+            (("/tmp/ccAbCd.o", "undefined reference to `f'"), ("/tmp/ccXyZw.o", "undefined reference to `f'")),
+            (("a::b", "id fa3b1c2d-a1b2-c3d4-e5f6-a1b2c3d4e5f6"), ("a::b", "id 0a3b1c2d-b1b2-d3d4-f5f6-b1b2c3d4e5f6")),
             (("/root/.cargo/x.rs:1", "error: x"), ("/home/me/.cargo/x.rs:1", "error: x")),
         ];
         for ((place, message), (other_place, other_message)) in same {
@@ -341,6 +357,9 @@ mod tests {
         let differ = [
             (("a.c:1:2", "error: x"), ("b.c:1:2", "error: x")),
             (("a.c:1:2", "error: x1"), ("a.c:1:2", "error: x2")),
+            (("tests/tmp/a.c:1", "x"), ("tests/tmp/b.c:1", "x")),
+            (("a.c:1", "no deadbeef"), ("a.c:1", "no feedface")),
+            (("a.c:1", "no utf8_a1"), ("a.c:1", "no utf8_b1")),
             (("t::test_1", ""), ("t::test_2", "")),
             (("a.rs:1", "error[E0308]: x"), ("a.rs:1", "error[E0425]: x")),
         ];

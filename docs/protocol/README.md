@@ -65,9 +65,13 @@ line moved. Version `v1` is the first 16 hex digits of the BLAKE3 hash of two li
 
 1. the file, from the root of the repository and without line and column, or the
    name of the test;
-2. the message, without places such as `src/a.c:3:20`, with `#` for each
-   word that begins with a digit, and with runs of white space as one space. Names
-   and codes keep their digits: `x1`, `test_2`, `E0308`.
+2. the message, without places such as `src/a.c:3:20`, with `#` for each word
+   that begins with a digit, and with runs of white space as one space. Names and
+   codes keep their digits: `x1`, `test_2`, `E0308`.
+
+In both lines, `#` also stands for each whole path under `/tmp/` or `/var/tmp/` and
+for each UUID, and in the message for each word of 8 or more hexadecimal digits
+that has one of 0 to 9 in it, such as the id of a log. Those are new each time.
 
 A home directory in either is `~`.
 
