@@ -3,7 +3,7 @@
 //! run it.
 
 use crate::protocol::Message;
-use crate::queue::{Claims, Queue, Submitted};
+use crate::queue::{Claims, Queue, Submitted, Token};
 use crate::serve::{self, Server};
 use crate::snapshot::{Repo, output};
 use crate::{LONGEST_INTENT, inputs, number, queue_of, workspace};
@@ -217,7 +217,7 @@ impl Hub {
     fn handle(&self, request: &mut Request) -> Result<Said> {
         let queue = queue_of(&self.repo)?.durable()?;
         let given = request.headers().iter().find(|h| h.field.equiv("Authorization")).and_then(|h| h.value.as_str().strip_prefix("Bearer "));
-        let Some((token, most)) = given.map(|token| queue.token(&inputs::hash(token.as_bytes()))).transpose()?.flatten() else {
+        let Some(token) = given.map(|token| queue.token(&inputs::hash(token.as_bytes()))).transpose()?.flatten() else {
             return wrong(401, "the service does not know this token");
         };
         let url = request.url().to_string();
@@ -228,11 +228,11 @@ impl Hub {
                 if format!("{owner}/{name}") != self.name {
                     return wrong(404, format!("this service is for {}, not for {owner}/{name}", self.name));
                 }
-                self.submit(queue, request, &token, most)
+                self.submit(queue, request, &token)
             }
             (Method::Get, ["v1", "changes", id]) => {
                 let wait = query.split('&').find_map(|pair| pair.strip_prefix("wait=")).and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
-                self.wait(&queue, id, &token, Duration::from_secs(LONGEST_WAIT.min(wait)))
+                self.wait(&queue, id, &token.name, Duration::from_secs(LONGEST_WAIT.min(wait)))
             }
             (Method::Get, ["v1", "logs", id]) => match crate::log_of(&self.repo, id) {
                 Ok(file) => Ok(Said::File(file)),
@@ -249,7 +249,7 @@ impl Hub {
         }
     }
 
-    fn submit(&self, mut queue: Queue, request: &mut Request, token: &str, most: usize) -> Result<Said> {
+    fn submit(&self, mut queue: Queue, request: &mut Request, token: &Token) -> Result<Said> {
         let mut body = vec![];
         if request.as_reader().take(LARGEST + 1).read_to_end(&mut body).is_err() {
             return wrong(400, "the request ended early");
@@ -276,8 +276,11 @@ impl Hub {
             Ok(repairs) => repairs,
             Err(error) => return wrong(400, error),
         };
+        if token.one_agent && order.agent != token.name {
+            return wrong(403, format!("this token is for the agent {}, not for {}", token.name, order.agent));
+        }
         // Two agents that share a name are two when their tokens differ.
-        let agent = format!("{token}/{}", order.agent);
+        let agent = format!("{}/{}", token.name, order.agent);
         if queue.known(&agent, &order.key)?.is_none() {
             if let Some(id) = repairs
                 && queue.incident()?.is_none_or(|open| open.id != id)
@@ -290,9 +293,12 @@ impl Hub {
         }
         queue.saw(&agent)?;
         let claims = Claims { model: order.model, intent: order.intent };
-        let submitted = queue.submit_once(Some(&order.key), Some(most), &agent, &order.topic, &order.commit, repairs, &claims)?;
-        let status = if matches!(submitted, Submitted::Queued { .. }) { 200 } else { 429 };
-        Ok(Said::Json(status, serde_json::to_value(Message::submitted(&submitted))?))
+        let submitted = queue.submit_once(Some(&order.key), Some(token.most), &agent, token.one_agent, &order.topic, &order.commit, repairs, &claims)?;
+        let message = Message::submitted(&submitted);
+        match submitted {
+            Submitted::Queued { id, .. } => Ok(Said::Json(200, about(&queue, id, &message)?)),
+            Submitted::TooMany { .. } => Ok(Said::Json(429, serde_json::to_value(message)?)),
+        }
     }
 
     /// Makes git have the commit and keep it. What it says is the refusal.
@@ -359,19 +365,29 @@ impl Hub {
                     continue;
                 }
             };
-            return Ok(Said::Json(200, serde_json::to_value(message)?));
+            return Ok(Said::Json(200, about(queue, id, &message)?));
         }
     }
 }
 
+/// An answer about a change, with who handed it in. That is for whoever reads
+/// it: no answer depends on it.
+fn about(queue: &Queue, id: i64, message: &Message) -> Result<Value> {
+    let mut answer = serde_json::to_value(message)?;
+    let (who, verified) = queue.submitter(id)?.context("the change is gone")?;
+    let (token, agent) = who.split_once('/').context("a change that no token handed in")?;
+    answer["submitter"] = json!({ "token": token, "agent": agent, "verified": verified });
+    Ok(answer)
+}
+
 /// Makes a token, which is shown once. Only its hash is kept.
-pub fn add_token(queue: &Queue, name: &str, most: usize) -> Result<String> {
+pub fn add_token(queue: &Queue, name: &str, most: usize, one_agent: bool) -> Result<String> {
     let fits = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if name.is_empty() || name.len() > 50 || !name.chars().all(fits) {
         bail!("a token's name has letters, digits, - and _");
     }
     let token = format!("temsel_{}", random()?);
-    if !queue.add_token(name, &inputs::hash(token.as_bytes()), most)? {
+    if !queue.add_token(&inputs::hash(token.as_bytes()), &Token { name: name.into(), most, one_agent })? {
         bail!("there is a token {name} already; remove it first");
     }
     Ok(token)

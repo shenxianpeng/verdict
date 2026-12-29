@@ -66,7 +66,8 @@ a minute and then says `unknown` and `retry`.
 
 - It listens only on an address of its own computer, since it speaks plain HTTP.
   From elsewhere: `ssh -L 8787:127.0.0.1:8787 HOST`.
-- A token is for a person or a group of agents. It can ask only about its own
+- A token is for a person or a group of agents, or for one agent, see
+  [below](#who-an-agent-is). It can ask only about its own
   changes, and holds at most `--most` places in the queue, and 3 more for repairs of
   `main`. Only a hash of it is kept.
   A log can be read with any token by whoever knows its id.
@@ -74,14 +75,57 @@ a minute and then says `unknown` and `retry`.
   hostile code. Give tokens only to agents that you would let run code there, and
   keep no key on that machine that they must not have.
 
+## Who an agent is
+
+`--agent` is only what an agent says. With a token of its own it is proved:
+
+```console
+$ temsel token add claude-7 --one-agent
+```
+
+The service then takes the token with this name only (`403` for another one), and its
+answers say `"submitter": {"token": "claude-7", "agent": "claude-7", "verified": true}`.
+With a token that several share, any of them can say any name: `verified` is false.
+A change keeps what was true when it came.
+
+| | A shared token | `--one-agent` |
+|---|---|---|
+| Uses the name of another agent, which replaces its change on the same topic | Possible among those who share it | Refused |
+| Takes another name to get more than 3 places | Possible, up to `--most` in all | Refused |
+| Asks for the changes of another agent | Possible among those who share it | Refused |
+
+What it does not do:
+
+- Whoever has the token is the agent. Agents that run as the same user of a
+  computer can read each other's files and environment, and so their tokens. Give
+  each a user, a container or a machine of its own if that matters.
+- It does not say that a change is good, who wrote its commits, or which model
+  did. An agent can hand in what it got from elsewhere. No check is left out or
+  made easier for an agent that is verified.
+- It does not limit a person who may make tokens, nor a user that can write to
+  `.git/temsel` of the service: that user can write anything there. Run the
+  service as a user of its own, as above.
+- It is about this service only. With `temsel serve`, and in a pull request, the
+  name is still only what the agent says.
+
+A token that got out: `temsel token remove claude-7`, which counts at once, and then
+`token add` again. The new one can ask for the changes of the old one.
+
+Requests are not signed. The token goes only to an address of the same computer,
+or through a tunnel that is encrypted, so a signature would protect from nobody
+that a token does not: whoever can read the one can read the key of the other. That
+changes when the service can be reached without a tunnel, or when others have to
+verify who handed in a change without asking the service. Then HTTP Message
+Signatures (RFC 9421) and signed commits are there for it.
+
 ## Requests
 
-Each needs `Authorization: Bearer TOKEN`. Answers are those of
+Each needs `Authorization: Bearer TOKEN`: `401` without a token that the service knows. Answers are those of
 [the protocol](protocol/README.md); a request that is wrong gets `{"error": "..."}`.
 
 | Request | |
 |---|---|
-| `POST /v1/repos/OWNER/REPO/changes` | One line of JSON, `{"key", "agent", "topic", "commit"}` and perhaps `repairs`, `model` and `intent`. After it a git bundle that has the commit. The same `key` again is the same change. `409 {"have": COMMIT}`: the bundle builds on something that is not here; make one that builds on this |
+| `POST /v1/repos/OWNER/REPO/changes` | One line of JSON, `{"key", "agent", "topic", "commit"}` and perhaps `repairs`, `model` and `intent`. After it a git bundle that has the commit. The same `key` again is the same change. `409 {"have": COMMIT}`: the bundle builds on something that is not here; make one that builds on this. `403`: the token is for another agent |
 | `GET /v1/changes/c-42?wait=50` | The answer, or `queued` after so many seconds, at most 50 |
 | `GET /v1/logs/ID` | The log of a check |
 | `GET /v1/status` | A few lines for people |
