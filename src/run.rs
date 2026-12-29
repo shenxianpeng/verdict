@@ -35,10 +35,18 @@ const PASSED: [&str; 9] = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "
 const MOST_OUTPUT: usize = 8 << 20;
 
 pub fn run(dir: &Path, command: &str, timeout: Duration, env: &config::Env) -> Result<Ran> {
-    run_with(dir, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none())
+    run_with(dir, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[])
 }
 
-fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, watching: bool) -> Result<Ran> {
+/// For a tool that the owners chose, not for code of a change: it is not
+/// watched, has the network, and gets these variables besides.
+pub fn run_trusted(dir: &Path, command: &str, timeout: Duration, env: &config::Env, more: &[(String, String)]) -> Result<Ran> {
+    let mut open = env.clone();
+    open.network = true;
+    run_with(dir, command, timeout, &open, false, more)
+}
+
+fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, watching: bool, more: &[(String, String)]) -> Result<Ran> {
     let mut process = Command::new("sh");
     process.arg("-c").arg(format!("exec 2>&1\n{command}")).current_dir(dir);
     process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -54,6 +62,9 @@ fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, wat
             process.env(name, value);
             secrets.push(format!("env:{name}"));
         }
+    }
+    for (name, value) in more {
+        process.env(name, value);
     }
     // Tools print for programs, not for a terminal.
     process.env("CI", "true").env("NO_COLOR", "1").env("CARGO_TERM_COLOR", "never").env("TEMSEL", "1");
@@ -71,7 +82,7 @@ fn run_with(dir: &Path, command: &str, timeout: Duration, env: &config::Env, wat
     let mut child = match spawned {
         Ok(child) => child,
         // Where the command cannot be watched it runs unwatched, and the evidence says so.
-        Err(_) if watch.is_some() => return run_with(dir, command, timeout, env, false),
+        Err(_) if watch.is_some() => return run_with(dir, command, timeout, env, false, more),
         Err(error) => return Err(error).with_context(|| format!("starting {command:?}")),
     };
     let mut pipe = child.stdout.take().unwrap();

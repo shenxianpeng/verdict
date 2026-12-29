@@ -8,6 +8,7 @@ mod behaviour;
 mod config;
 mod drift;
 mod exam;
+mod falsify;
 mod fork;
 mod git;
 mod identity;

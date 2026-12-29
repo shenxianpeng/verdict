@@ -442,12 +442,17 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
         crate::behaviour::rule_on_contracts(&mut session, &fork.path, &land, &may_change)?;
         crate::behaviour::rule_on_budgets(&mut session, &fork.path, &land)?;
     }
+    // 6. Whoever else wants to try. Only where nothing is refuted yet: these can cost.
+    if !session.rulings.iter().any(|r| r.status == Status::Refuted) {
+        let goal = intent.as_ref().map(|i| i.goal.clone()).unwrap_or_default();
+        crate::falsify::rule_on_falsifiers(&mut session, &fork.path, &land, &goal)?;
+    }
     crate::behaviour::rule_on_reach(&mut session);
     if !accept.is_empty() && !session.rulings.iter().any(|r| r.status == Status::Refuted) {
         session.rule("done", Status::Holds, "", format!("the intent's own tests are in place: {}", accept.keys().cloned().collect::<Vec<_>>().join(", ")));
     }
 
-    // 6. How much it can break.
+    // 7. How much it can break.
     if radius.class != "small" {
         session.rule("radius", Status::Unknown, "large", format!("{} files and {} lines; the policy lets in {} and {} without a person", radius.files, radius.lines, config.policy.allow_files, config.policy.allow_lines));
     }
