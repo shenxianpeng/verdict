@@ -134,8 +134,7 @@ fn budget_evidence(session: &Session, budget: &Budget, dir: &Path, tree: &str, f
         evidence.exit = ran.exit;
         evidence.ms += ran.ms;
         let sample = if budget.measure == "stdout" {
-            // The last number it printed.
-            ran.text().split_whitespace().rev().find_map(|word| word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-').parse::<f64>().ok())
+            last_number(&ran.text())
         } else {
             Some(ran.ms as f64)
         };
@@ -147,6 +146,11 @@ fn budget_evidence(session: &Session, budget: &Budget, dir: &Path, tree: &str, f
     evidence.passed = evidence.exit == Some(0) && !evidence.samples.is_empty();
     evidence.log = session.store.put_log(&log)?;
     session.examiner.keep(evidence)
+}
+
+/// The last number in what a command printed.
+pub fn last_number(text: &str) -> Option<f64> {
+    text.split_whitespace().rev().find_map(|word| word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.' && c != '-').parse::<f64>().ok())
 }
 
 pub fn median(samples: &[f64]) -> f64 {

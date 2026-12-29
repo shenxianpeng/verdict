@@ -29,7 +29,10 @@ impl Repo {
 
     /// As `new`, with this oracle; whom to trust is added.
     pub fn oracle(files: &[(&str, &str)], oracle: &str) -> Self {
-        let repo = Self::bare(files);
+        Self::oracle_on(Self::bare(files), oracle)
+    }
+
+    pub fn oracle_on(repo: Self, oracle: &str) -> Self {
         let owner = repo.ok(&["id", "new", "owner"])["key"].as_str().unwrap().to_string();
         // These tests are about other things than watching, which only Linux can do.
         let policy = if oracle.contains("[policy]") { "" } else { "[policy]\nallow_unwatched = true\n" };

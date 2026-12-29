@@ -163,7 +163,8 @@ impl Store {
             }
             write_whole(&path, format!("{to}\n").as_bytes())?;
             let mut log = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("refs").join(format!("{name}.log")))?;
-            let line = format!("{} {} {} {}\n", object::now(), now.as_deref().unwrap_or("-"), to, why.replace('\n', " "));
+            // A pointer's value may be two words; in the log they are joined, so that a line still has four parts.
+            let line = format!("{} {} {} {}\n", object::now(), now.as_deref().unwrap_or("-").replace(' ', "+"), to.replace(' ', "+"), why.replace('\n', " "));
             Ok(log.write_all(line.as_bytes())?)
         })();
         let _ = fs::remove_file(&lock);

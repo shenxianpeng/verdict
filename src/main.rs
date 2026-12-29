@@ -6,6 +6,7 @@
 mod author;
 mod behaviour;
 mod config;
+mod drift;
 mod exam;
 mod fork;
 mod git;
@@ -140,6 +141,25 @@ enum Command {
     },
     /// Let a claim in, if a verdict that counts allows it
     Merge { claim: String },
+    /// Ask again, after the merge, whether the baseline is still good
+    Observe {
+        /// A verifier's key
+        #[arg(long = "as", value_name = "KEY")]
+        key: Option<String>,
+        /// Run the oracle's checks again too, not only the probes
+        #[arg(long)]
+        oracle: bool,
+        /// Move the baseline back if anything is refuted
+        #[arg(long)]
+        rollback: bool,
+    },
+    /// Make the baseline what it was before its last move
+    Rollback {
+        #[arg(long = "as", value_name = "KEY")]
+        key: Option<String>,
+        #[arg(short = 'm', long, default_value = "")]
+        why: String,
+    },
     /// Print everything a run printed
     Log {
         /// The evidence
@@ -247,6 +267,8 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
         Command::Verify { claim, key, fresh } => verify::verify(&Store::open(dir)?, &claim, key.as_deref(), fresh),
         Command::Approve { claim, key, note } => verify::approve(&Store::open(dir)?, &claim, key.as_deref(), &note),
         Command::Merge { claim } => merge::merge(&Store::open(dir)?, &claim),
+        Command::Observe { key, oracle, rollback } => drift::observe(&Store::open(dir)?, key.as_deref(), oracle, rollback),
+        Command::Rollback { key, why } => drift::rollback(&Store::open(dir)?, key.as_deref(), &why),
         Command::Log { id } => {
             let store = Store::open(dir)?;
             let object::Body::Evidence(evidence) = store.get(&id)?.body else { bail!("{id} is not evidence") };

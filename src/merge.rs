@@ -60,7 +60,7 @@ pub fn merge(store: &Store, id: &str) -> Result<Answer> {
 
 /// Moves a branch from one commit to the next. A branch that someone has
 /// checked out is moved there, with its files, and only if nothing is in the way.
-fn move_branch(store: &Store, branch: &str, from: &str, to: &str) -> Result<()> {
+pub fn move_branch(store: &Store, branch: &str, from: &str, to: &str) -> Result<()> {
     let name = format!("refs/heads/{branch}");
     let worktrees = store.git.run(["worktree", "list", "--porcelain"])?;
     let mut path = None;
