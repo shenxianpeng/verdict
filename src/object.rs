@@ -269,6 +269,11 @@ impl Object {
         plain.bytes()
     }
 
+    #[cfg(test)]
+    pub fn id(&self) -> String {
+        blake3::hash(&self.bytes()).to_hex().to_string()
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value: serde_json::Value = serde_json::from_slice(bytes).context("not JSON")?;
         let format = value.get("temsel").and_then(|v| v.as_u64()).unwrap_or(0);
