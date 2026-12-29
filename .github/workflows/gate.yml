@@ -40,9 +40,12 @@ jobs:
           URL: ${{ github.server_url }}/${{ github.repository }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          git clone -q gate work
+          # The gate runs as root, see below, and in a sandbox root has no more
+          # rights than others: what it needs must be its own, or open to all.
           sudo git config --system --add safe.directory '*'
-          git -C work fetch -q "$URL" "$HEAD"
+          sudo git clone -q gate work
+          sudo git -C work fetch -q "$URL" "$HEAD"
+          chmod 755 "$HOME"
           cargo fetch --locked --manifest-path gate/Cargo.toml
           git -C gate fetch -q "$URL" verdict-evidence && git -C gate show FETCH_HEAD:records.jsonl > work.records.jsonl || touch work.records.jsonl
           wc -l < work.records.jsonl > before
