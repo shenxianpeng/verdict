@@ -78,8 +78,9 @@ jobs:
           say() { printf '%s\n' "$BODY" | tr -d '\r' | sed -n "s/^$1: *//p" | head -1; }
           agent=$(say Agent)
           # As root, until src/sandbox lets others write to /dev/null with >.
-          sudo env "PATH=$PATH" "HOME=$HOME" python3 -u gate/gate/gate.py judge work "$HEAD" --base "$BASE" --topic "$TOPIC" \
-            --agent "${agent:-$AUTHOR}" --account "$AUTHOR" --model "$(say Model)" --intent "$(say Intent)" | tee answer || true
+          # The account is no option, as gate.py is from main and could be older than this.
+          sudo env "PATH=$PATH" "HOME=$HOME" "GATE_ACCOUNT=$AUTHOR" python3 -u gate/gate/gate.py judge work "$HEAD" --base "$BASE" --topic "$TOPIC" \
+            --agent "${agent:-$AUTHOR}" --model "$(say Model)" --intent "$(say Intent)" | tee answer || true
           test -s answer
           tail -n "+$(($(cat before) + 1))" work.records.jsonl > record.jsonl
           { echo '```'; cat answer; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

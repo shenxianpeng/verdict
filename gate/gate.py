@@ -449,7 +449,7 @@ def main():
     one.add_argument("head")
     one.add_argument("--base", default="main")
     one.add_argument("--agent", required=True)
-    one.add_argument("--account", help="who GitHub says it is; the errors in a day are counted for it")
+    one.add_argument("--account", default=os.environ.get("GATE_ACCOUNT"), help="who GitHub says it is; the errors in a day are counted for it")
     one.add_argument("--topic")
     one.add_argument("--model")
     one.add_argument("--intent")
