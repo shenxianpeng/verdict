@@ -108,6 +108,31 @@ impl Remote {
         }
     }
 
+    /// The answers that there are to these changes, or the first that comes until
+    /// `end`. A service that is away is tried for all of that time.
+    pub fn answers(&self, ids: &[i64], end: Instant) -> Result<Vec<Value>> {
+        let ids: Vec<_> = ids.iter().map(|id| format!("c-{id}")).collect();
+        loop {
+            let left = end.saturating_duration_since(Instant::now()).as_secs().min(50);
+            // As many as one request may ask about. The others get their turn.
+            let asked = ids.chunks(hub::TOGETHER);
+            let wait = if asked.len() == 1 { left } else { left.min(1) };
+            let mut found = vec![];
+            for some in asked {
+                let Some(response) = self.ask(&format!("answers?of={}&wait={wait}", some.join(",")), None, wait, end)? else {
+                    let command: Vec<_> = std::iter::once("watch").chain(ids.iter().map(String::as_str)).collect();
+                    return Ok(vec![self.silent(&command)?]);
+                };
+                let mut answer = said(&response)?;
+                let Value::Array(answers) = answer["answers"].take() else { bail!("an answer from something else than Temsel") };
+                found.extend(answers);
+            }
+            if !found.is_empty() || Instant::now() + Duration::from_secs(1) >= end {
+                return Ok(found);
+            }
+        }
+    }
+
     pub fn log(&self, id: &str) -> Result<Vec<u8>> {
         self.fetch(&format!("logs/{id}"))
     }

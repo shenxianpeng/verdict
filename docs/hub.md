@@ -43,10 +43,39 @@ $ temsel wait c-42
 c-42: passed; the service merges nothing yet
 ```
 
-With these two set, `submit`, `wait`, `status` and `log` ask the service, also over
+With these two set, `submit`, `wait`, `watch`, `status` and `log` ask the service, also over
 MCP. `run` still checks here. The agent sends the commits that `origin/main` does
 not have, at most 32 MB. If the service cannot be reached, the program tries for
 a minute and then says `unknown` and `retry`.
+
+### Be told, and do other work meanwhile
+
+```console
+$ temsel --protocol 1 submit --agent claude-7 --watch
+{"protocol":"temsel/1","result":"queued","change":"c-42",...}
+{"protocol":"temsel/1","result":"refused","next":{"action":"fix",...},"change":"c-42",...}
+```
+
+The second line comes within about half a second of the answer, and the command
+ends. An agent that starts it in the background is told by its own program, as
+Claude Code does when a command in the background ends. `temsel watch c-42 c-43`
+does the same for changes that were handed in before.
+
+- One line for each answer, and the end after the last one. It also ends when the
+  agent is asked to repair `main`, since nothing else is answered until then.
+- While the service is away, as when the computer sleeps, it tries again. No
+  answer gets lost: they are kept by the service, and `watch` with the same ids
+  gives them again.
+- After 25 minutes (`watch --timeout`) it says `queued` and ends, because agents
+  stop such commands at some time. Start it again then.
+- The exit code is that of the answer. Of several, it is that of the last one
+  that is not good.
+- Over MCP, `wait` takes up to 1500 `seconds`. That helps only with a client that
+  lets a long call go on in the background, as Claude Code does after 2 minutes.
+  Without a value it stays at 50.
+
+There are no webhooks: agents seldom have an address that can be called, and one
+that an agent names could lead the service to places inside its own network.
 
 ## What is different from `temsel serve`
 
@@ -83,6 +112,7 @@ Each needs `Authorization: Bearer TOKEN`. Answers are those of
 |---|---|
 | `POST /v1/repos/OWNER/REPO/changes` | One line of JSON, `{"key", "agent", "topic", "commit"}` and perhaps `repairs`, `model` and `intent`. After it a git bundle that has the commit. The same `key` again is the same change. `409 {"have": COMMIT}`: the bundle builds on something that is not here; make one that builds on this |
 | `GET /v1/changes/c-42?wait=50` | The answer, or `queued` after so many seconds, at most 50 |
+| `GET /v1/answers?of=c-42,c-43&wait=50` | `{"answers": [...]}`: those that there are, or the first that comes, for at most 100 changes. Empty after so many seconds |
 | `GET /v1/logs/ID` | The log of a check |
 | `GET /v1/status` | A few lines for people |
 
