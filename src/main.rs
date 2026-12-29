@@ -4,14 +4,18 @@
 //! each with evidence, ruled on by someone other than the author.
 
 mod config;
+mod fork;
 mod git;
 mod identity;
 mod object;
+mod snapshot;
 mod store;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use identity::Identity;
+use object::short;
+use snapshot::Baseline;
 use serde_json::{Value, json};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -42,6 +46,34 @@ enum Command {
         #[command(subcommand)]
         command: IdCommand,
     },
+    /// Show the known-good snapshot, or (an owner) point it at a commit
+    Baseline {
+        /// A commit, branch or tag
+        rev: Option<String>,
+        /// The owner's key
+        #[arg(long = "as", value_name = "KEY")]
+        key: Option<String>,
+    },
+    /// Fork an environment from the baseline, to work in
+    Fork {
+        /// A name for it; otherwise f1, f2, …
+        name: Option<String>,
+        /// Where to put it; otherwise inside the repository's .git
+        #[arg(long, value_name = "DIR")]
+        at: Option<PathBuf>,
+        /// The intent this work is for
+        #[arg(long, value_name = "ID")]
+        intent: Option<String>,
+        /// The key that the author's claims are signed with
+        #[arg(long = "as", value_name = "KEY", env = "TEMSEL_AS", default_value = "author")]
+        key: String,
+    },
+    /// List the forks
+    Forks,
+    /// Remove a fork and everything in it
+    Drop { name: String },
+    /// Name the working tree as it is now, with its environment
+    Snapshot,
     /// Show an object
     Show {
         /// An id, or its first characters
@@ -106,6 +138,59 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
             let keys = identity::list()?;
             let text = keys.iter().map(|(name, key)| format!("{name}: {key}")).collect::<Vec<_>>().join("\n");
             Ok(Answer::new(json!(keys.iter().map(|(name, key)| json!({"name": name, "key": key})).collect::<Vec<_>>()), text))
+        }
+        Command::Baseline { rev: None, .. } => {
+            let store = Store::open(dir)?;
+            let baseline = Baseline::read(&store)?;
+            Ok(Answer::new(
+                json!({"snapshot": baseline.snapshot, "commit": baseline.commit, "tree": baseline.tree, "env": baseline.env}),
+                format!("baseline {} (commit {})", short(&baseline.snapshot), short(&baseline.commit)),
+            ))
+        }
+        Command::Baseline { rev: Some(rev), key } => {
+            let store = Store::open(dir)?;
+            let old = Baseline::read(&store).ok();
+            // Whoever owns the baseline now says where it goes; the first time, whoever the new one names.
+            let tree = match &old {
+                Some(old) => old.tree.clone(),
+                None => store.git.tree_of(&rev)?,
+            };
+            let owner = Identity::choose(key.as_deref(), "owner")?;
+            if !config::Config::of_tree(&store.git, &tree)?.trust.owners.contains(&owner.public()) {
+                bail!("only an owner moves the baseline by hand, and the key {} is not one in {}", owner.name, config::FILE);
+            }
+            let baseline = Baseline::set(&store, &rev, old.as_ref(), &format!("set by {}", owner.public()))?;
+            Ok(Answer::new(
+                json!({"snapshot": baseline.snapshot, "commit": baseline.commit, "tree": baseline.tree, "env": baseline.env}),
+                format!("baseline {} (commit {})", short(&baseline.snapshot), short(&baseline.commit)),
+            ))
+        }
+        Command::Fork { name, at, intent, key } => {
+            let store = Store::open(dir)?;
+            let baseline = Baseline::read(&store)?;
+            let intent = intent.map(|id| store.resolve(&id)).transpose()?;
+            Identity::load_or_create(&key)?;
+            let fork = fork::create(&store, &baseline, name.as_deref(), at.as_deref(), intent, &key)?;
+            let text = format!("{}: {} ({}, {} ms)", fork.name, fork.path.display(), fork.method, fork.ms);
+            Ok(Answer::new(serde_json::to_value(&fork)?, text))
+        }
+        Command::Forks => {
+            let store = Store::open(dir)?;
+            let forks = fork::list(&store);
+            let text = forks.iter().map(|f| format!("{}: {} (from {})", f.name, f.path.display(), short(&f.base))).collect::<Vec<_>>().join("\n");
+            Ok(Answer::new(serde_json::to_value(&forks)?, text))
+        }
+        Command::Drop { name } => {
+            let store = Store::open(dir)?;
+            fork::drop(&store, &name)?;
+            Ok(Answer::new(json!({"dropped": name}), format!("dropped {name}")))
+        }
+        Command::Snapshot => {
+            let store = Store::open(dir)?;
+            let config = Baseline::read(&store)?.config(&store.git)?;
+            let tree = git::Git::at(dir).write_working_tree(&store.tmp())?;
+            let (id, snapshot) = snapshot::make(&store, &tree, snapshot::environment(&store, &config)?)?;
+            Ok(Answer::new(json!({"snapshot": id, "tree": snapshot.tree, "env": snapshot.env}), id))
         }
         Command::Show { id } => {
             let store = Store::open(dir)?;
