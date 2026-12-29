@@ -1,0 +1,24 @@
+{
+  "systems": ["Linux", "macOS"],
+  "checks": {
+    "tests": {
+      "run": "cargo test",
+      "harmless": ["--locked", "--offline", "--frozen", "--no-fail-fast", "-q", "--quiet"],
+      "counts": true
+    },
+    "clippy": {
+      "run": "cargo clippy",
+      "needs": ["--all-targets", "--", "-D", "warnings"],
+      "harmless": ["--locked", "--offline", "--frozen", "-q", "--quiet"]
+    },
+    "format": {
+      "run": "cargo fmt",
+      "only_with": "--check",
+      "needs": ["--check"],
+      "harmless": ["--all", "--", "-q", "--quiet"]
+    }
+  },
+  "independent": [
+    {"workflow": "arm64.yml", "system": "Linux", "checks": ["tests", "clippy"]}
+  ]
+}

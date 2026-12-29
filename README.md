@@ -60,6 +60,12 @@ repository that Temsel checks:
 - `.claude/skills/temsel` for Claude Code;
 - `.agents/skills/temsel` for Codex, GitHub Copilot and others that read that directory.
 
+## What an agent really ran
+
+An agent says in its pull request that all tests pass. [seen/](docs/seen.md) notes
+which checks it really ran, on which system, with which result and for exactly which
+code, and shows that on the pull request. It needs neither the engine nor `temsel.toml`.
+
 ## Many agents at once
 
 ```console
