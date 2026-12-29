@@ -15,7 +15,7 @@ LEVELS = [
     # What decides whether a change passes.
     ("src/*.rs", STRICT),
 ]
-GATE = ["gate/*", "verdict.toml", ".github/*", "shadow/*", "docs/gate.md", "rustfmt.toml", "clippy.toml", ".cargo/*", "rust-toolchain*"]
+GATE = ["gate/*", "temsel.toml", ".github/*", "shadow/*", "docs/gate.md", "rustfmt.toml", "clippy.toml", ".cargo/*", "rust-toolchain*"]
 DEPENDENCIES = ["Cargo.toml", "Cargo.lock", "build.rs"]
 
 SAME_IN_A_ROW = 3

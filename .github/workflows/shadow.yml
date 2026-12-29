@@ -39,7 +39,7 @@ jobs:
       - name: Install the tools
         if: steps.new.outputs.count != '0'
         run: |
-          # Verdict makes its sandbox from user namespaces.
+          # Temsel makes its sandbox from user namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update -q && sudo apt-get install -qy ninja-build meson clang-tidy clang-format
           rustup update --no-self-update stable && rustup default stable && rustup component add clippy rustfmt
@@ -49,14 +49,14 @@ jobs:
         if: steps.new.outputs.count != '0'
         with:
           path: |
-            target/release/verdict
+            target/release/temsel
             work
           key: shadow-${{ hashFiles('src/**', 'Cargo.lock') }}-${{ github.run_id }}
           restore-keys: shadow-${{ hashFiles('src/**', 'Cargo.lock') }}-
       - name: Check them
         if: steps.new.outputs.count != '0'
         run: |
-          test -x target/release/verdict || cargo build --release --locked
+          test -x target/release/temsel || cargo build --release --locked
           python3 -u shadow/shadow.py run work results/results.jsonl --index index.json --since "$SINCE" --until "$UNTIL"
       - name: Keep the results
         if: always() && steps.new.outputs.count != '0'

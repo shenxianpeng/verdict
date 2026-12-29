@@ -49,7 +49,7 @@ impl Repo {
         if common.ends_with(".git") {
             hide.push(common.parent().unwrap().to_path_buf());
         }
-        let state = common.join("verdict");
+        let state = common.join("temsel");
         std::fs::create_dir_all(&state)?;
         Ok(Repo { root, state, hide })
     }
@@ -103,7 +103,7 @@ impl Repo {
     fn commit(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
         let mut git = self.git();
         for who in ["AUTHOR", "COMMITTER"] {
-            git.env(format!("GIT_{who}_NAME"), "verdict").env(format!("GIT_{who}_EMAIL"), "verdict@localhost");
+            git.env(format!("GIT_{who}_NAME"), "temsel").env(format!("GIT_{who}_EMAIL"), "temsel@localhost");
         }
         git.args(["commit-tree", tree, "-m", message]);
         for parent in parents {

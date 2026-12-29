@@ -40,7 +40,7 @@ struct Arguments {
 enum Action {
     /// Check the working tree, with files that are not committed yet
     Run {
-        /// All of verdict.toml when none is named
+        /// All of temsel.toml when none is named
         checks: Vec<String>,
         #[arg(long)]
         json: bool,
@@ -54,7 +54,7 @@ enum Action {
     /// Hand in the working tree as a change, to be checked and merged
     Submit {
         /// Who asks
-        #[arg(long, env = "VERDICT_AGENT")]
+        #[arg(long, env = "TEMSEL_AGENT")]
         agent: String,
         /// A newer change for the same topic replaces the older one [default: the branch]
         #[arg(long)]
@@ -102,7 +102,7 @@ fn main() -> ExitCode {
     match act(Arguments::parse().command) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("verdict: {error:#}");
+            eprintln!("temsel: {error:#}");
             ExitCode::from(WRONG_USE)
         }
     }
@@ -196,7 +196,7 @@ fn act(action: Action) -> Result<u8> {
             let topic = topic.or_else(|| repo.branch()).unwrap_or_default();
             // Before it is in the queue, so that git keeps it.
             // A commit may come again, as after a conflict that is gone.
-            let name = format!("refs/verdict/changes/{commit}");
+            let name = format!("refs/temsel/changes/{commit}");
             if repo.commit_id(&name).is_err() {
                 repo.set_ref(&name, &commit, None)?;
             }
@@ -204,7 +204,7 @@ fn act(action: Action) -> Result<u8> {
             match queue.submit(&agent, &topic, &commit, repairs)? {
                 Submitted::Queued { id, ahead, seconds } => {
                     println!("c-{id}: queued, {ahead} ahead, {}", soon(seconds));
-                    println!("  answer: verdict wait c-{id}");
+                    println!("  answer: temsel wait c-{id}");
                     Ok(0)
                 }
                 Submitted::TooMany { open, seconds } => {
@@ -293,7 +293,7 @@ fn print_reply(id: i64, reply: &Reply, json: bool) -> Result<()> {
     }
     print_findings(&reply.findings, reply.note.as_deref());
     if let Some(log) = &reply.log {
-        println!("  repeat: verdict run {check}   log: verdict log {log}");
+        println!("  repeat: temsel run {check}   log: temsel log {log}");
     }
     Ok(())
 }
@@ -306,9 +306,9 @@ fn print_incident(incident: &Incident, json: bool) -> Result<()> {
     println!("i-{}: {} is broken in {}, and you are the one to repair it; all changes wait", incident.id, incident.check, serve::TIP);
     print_findings(&incident.findings, None);
     if let Some(log) = &incident.log {
-        println!("  log: verdict log {log}");
+        println!("  log: temsel log {log}");
     }
-    println!("  start from {}, then: verdict submit --repairs i-{}", serve::TIP, incident.id);
+    println!("  start from {}, then: temsel submit --repairs i-{}", serve::TIP, incident.id);
     Ok(())
 }
 
@@ -371,6 +371,6 @@ fn print(answer: &Answer) {
     if answer.verdict != Verdict::Pass
         && let Some(log) = &answer.log
     {
-        println!("  repeat: verdict run {}   log: verdict log {log}", answer.check);
+        println!("  repeat: temsel run {}   log: temsel log {log}", answer.check);
     }
 }

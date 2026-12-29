@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 /// Everything that was accepted.
-pub const TIP: &str = "refs/verdict/next";
+pub const TIP: &str = "refs/temsel/next";
 
 pub struct Server<'a> {
     repo: &'a Repo,
