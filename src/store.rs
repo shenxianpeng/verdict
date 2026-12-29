@@ -1,113 +1,195 @@
-//! Results, kept in SQLite and shared by every process on the clone.
+//! Where objects are kept: in the repository, beside git's own, shared by
+//! every working tree and every fork of a clone.
 
-use crate::inputs::{self, Paths};
-use crate::report::Finding;
-use crate::snapshot::Manifest;
-use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::time::Duration;
+use crate::git::Git;
+use crate::object::{self, Body, Object};
+use anyhow::{Context, Result, anyhow, bail};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
-/// A check has few sets of paths. A run that keeps making new ones, by names
-/// made at random, must not make every lookup slow.
-const SETS: u32 = 50;
-
-pub struct Store(Connection);
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Kept {
-    pub passed: bool,
-    pub findings: Vec<Finding>,
-    pub millis: u64,
-    pub tree: String,
-    pub log: String,
+pub struct Store {
+    pub dir: PathBuf,
+    /// The repository itself, to ask git about trees.
+    pub git: Git,
 }
 
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(60))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sets (id TEXT PRIMARY KEY, paths TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS results (
-               n INTEGER PRIMARY KEY, def TEXT NOT NULL, paths TEXT NOT NULL,
-               fingerprint TEXT NOT NULL, states TEXT NOT NULL, kept TEXT NOT NULL,
-               UNIQUE (def, paths, fingerprint));
-             CREATE TABLE IF NOT EXISTS host (path TEXT PRIMARY KEY, look TEXT NOT NULL, content TEXT NOT NULL);",
-        )?;
-        Ok(Store(db))
+    /// The store of the repository that `from` is in.
+    pub fn open(from: &Path) -> Result<Self> {
+        let here = Git::at(from);
+        let common = here.common_dir().context("temsel works in a git repository")?;
+        let dir = common.join("temsel");
+        if !dir.join("objects").is_dir() {
+            bail!("no temsel here yet: run `temsel init`");
+        }
+        Ok(Store { dir, git: Git::at(&repo_dir(&common)) })
     }
 
-    /// A result whose every input is as it was.
-    pub fn find(&self, def: &str, manifest: &Manifest) -> Result<Option<Kept>> {
-        let mut sets = self.0.prepare_cached(
-            "SELECT s.id, s.paths FROM sets s JOIN (SELECT paths, max(n) AS n FROM results WHERE def = ?1 GROUP BY paths) r
-             ON r.paths = s.id ORDER BY r.n DESC LIMIT ?2",
-        )?;
-        let sets: Vec<(String, String)> = sets.query_map(params![def, SETS], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
-        for (id, paths) in sets {
-            let now = inputs::fingerprint(&inputs::states(&Paths::parse(&paths), manifest, self)?);
-            let kept: Option<String> = self
-                .0
-                .query_row("SELECT kept FROM results WHERE def = ?1 AND paths = ?2 AND fingerprint = ?3", params![def, id, now], |row| row.get(0))
-                .optional()?;
-            if let Some(kept) = kept {
-                return Ok(Some(serde_json::from_str(&kept)?));
+    pub fn init(from: &Path) -> Result<Self> {
+        let common = Git::at(from).common_dir().context("temsel works in a git repository: run `git init` first")?;
+        let dir = common.join("temsel");
+        for part in ["objects", "logs", "index", "refs", "warm", "forks", "tmp"] {
+            fs::create_dir_all(dir.join(part))?;
+        }
+        Ok(Store { dir, git: Git::at(&repo_dir(&common)) })
+    }
+
+    pub fn tmp(&self) -> PathBuf {
+        self.dir.join("tmp")
+    }
+
+    fn object_path(&self, id: &str) -> PathBuf {
+        self.dir.join("objects").join(&id[..2]).join(&id[2..])
+    }
+
+    pub fn put(&self, object: &Object) -> Result<String> {
+        let bytes = object.bytes();
+        let id = object::hash(&bytes);
+        let path = self.object_path(&id);
+        if !path.exists() {
+            fs::create_dir_all(path.parent().unwrap())?;
+            write_whole(&path, &bytes)?;
+        }
+        Ok(id)
+    }
+
+    /// By a whole id, or by its start when only one object starts so.
+    pub fn resolve(&self, id: &str) -> Result<String> {
+        let id = id.trim();
+        if id.len() == 64 && self.object_path(id).exists() {
+            return Ok(id.to_string());
+        }
+        if id.len() < 4 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            bail!("not an object id: {id:?}");
+        }
+        let mut found = Vec::new();
+        if let Ok(entries) = fs::read_dir(self.dir.join("objects").join(&id[..2])) {
+            for entry in entries {
+                let name = entry?.file_name().to_string_lossy().to_string();
+                if name.starts_with(&id[2..]) {
+                    found.push(format!("{}{name}", &id[..2]));
+                }
             }
         }
-        Ok(None)
+        match found.len() {
+            0 => bail!("no object {id}"),
+            1 => Ok(found.remove(0)),
+            n => bail!("{n} objects start with {id}"),
+        }
     }
 
-    pub fn keep(&self, def: &str, paths: &Paths, states: &[String], kept: &Kept) -> Result<()> {
-        let text = paths.text();
-        let id = inputs::hash(text.as_bytes());
-        self.0.execute("INSERT OR IGNORE INTO sets VALUES (?1, ?2)", params![id, text])?;
-        self.0.execute(
-            "INSERT OR REPLACE INTO results (def, paths, fingerprint, states, kept) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![def, id, inputs::fingerprint(states), states.concat(), serde_json::to_string(kept)?],
-        )?;
-        Ok(())
+    pub fn get(&self, id: &str) -> Result<Object> {
+        let id = self.resolve(id)?;
+        let bytes = fs::read(self.object_path(&id))?;
+        if object::hash(&bytes) != id {
+            bail!("object {id} is damaged: its content no longer has that hash");
+        }
+        Object::parse(&bytes)
     }
 
-    pub fn forget(&self, def: &str) -> Result<()> {
-        self.0.execute("DELETE FROM results WHERE def = ?1", params![def])?;
-        Ok(())
+    pub fn snapshot(&self, id: &str) -> Result<object::Snapshot> {
+        match self.get(id)?.body {
+            Body::Snapshot(snapshot) => Ok(snapshot),
+            other => Err(anyhow!("{} is a {}, not a snapshot", object::short(id), other.kind())),
+        }
     }
 
-    /// How many inputs the newest result has, and which of them differ now.
-    pub fn changed(&self, def: &str, manifest: &Manifest) -> Result<Option<(usize, Vec<String>)>> {
-        let row: Option<(String, String)> = self
-            .0
-            .query_row(
-                "SELECT s.paths, r.states FROM results r JOIN sets s ON s.id = r.paths WHERE r.def = ?1 ORDER BY r.n DESC LIMIT 1",
-                params![def],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((paths, then)) = row else { return Ok(None) };
-        let paths = Paths::parse(&paths);
-        let now = inputs::states(&paths, manifest, self)?;
-        let differ = paths
-            .0
-            .iter()
-            .zip(&now)
-            .enumerate()
-            .filter(|(i, (_, now))| then[i * 16..(i + 1) * 16] != ***now)
-            .map(|(_, (path, _))| path[1..].to_string())
-            .collect();
-        Ok(Some((paths.0.len(), differ)))
+    /// The whole output of a run, by its hash.
+    pub fn put_log(&self, bytes: &[u8]) -> Result<String> {
+        let id = object::hash(bytes);
+        let path = self.dir.join("logs").join(&id);
+        if !path.exists() {
+            write_whole(&path, bytes)?;
+        }
+        Ok(id)
     }
 
-    pub fn host_hash(&self, path: &str, look: &str) -> Result<Option<String>> {
-        let mut known = self.0.prepare_cached("SELECT content FROM host WHERE path = ?1 AND look = ?2")?;
-        Ok(known.query_row(params![path, look], |row| row.get(0)).optional()?)
+    pub fn log(&self, id: &str) -> Result<Vec<u8>> {
+        Ok(fs::read(self.dir.join("logs").join(id))?)
     }
 
-    pub fn keep_host_hash(&self, path: &str, look: &str, content: &str) -> Result<()> {
-        self.0.execute("INSERT OR REPLACE INTO host VALUES (?1, ?2, ?3)", params![path, look, content])?;
-        Ok(())
+    /// Ids filed under a name, oldest first: the evidence for a key, the verdicts on a claim.
+    pub fn listed(&self, index: &str, name: &str) -> Vec<String> {
+        let text = fs::read_to_string(self.dir.join("index").join(index).join(name)).unwrap_or_default();
+        text.lines().map(str::to_string).collect()
     }
+
+    pub fn file_under(&self, index: &str, name: &str, id: &str) -> Result<()> {
+        if self.listed(index, name).iter().any(|known| known == id) {
+            return Ok(());
+        }
+        let path = self.dir.join("index").join(index).join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+        Ok(file.write_all(format!("{id}\n").as_bytes())?)
+    }
+
+    pub fn names(&self, index: &str) -> Vec<String> {
+        let mut all: Vec<String> = fs::read_dir(self.dir.join("index").join(index))
+            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default();
+        all.sort();
+        all
+    }
+
+    pub fn read_ref(&self, name: &str) -> Option<String> {
+        let text = fs::read_to_string(self.dir.join("refs").join(name)).ok()?;
+        Some(text.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
+    /// Moves a pointer, and notes the move. With `expect`, only if it still
+    /// points where the caller saw it: two merges cannot both win.
+    pub fn move_ref(&self, name: &str, expect: Option<&str>, to: &str, why: &str) -> Result<()> {
+        let path = self.dir.join("refs").join(name);
+        let lock = self.dir.join("refs").join(format!("{name}.lock"));
+        let mut tries = 0;
+        let _held = loop {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+                Ok(file) => break file,
+                Err(_) if tries < 200 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(error) => bail!("{name} is locked ({error}); if no temsel is running, delete {}", lock.display()),
+            }
+        };
+        let result = (|| {
+            let now = self.read_ref(name);
+            if let Some(expect) = expect {
+                if now.as_deref() != Some(expect) {
+                    bail!("{name} moved meanwhile");
+                }
+            }
+            write_whole(&path, format!("{to}\n").as_bytes())?;
+            let mut log = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("refs").join(format!("{name}.log")))?;
+            let line = format!("{} {} {} {}\n", object::now(), now.as_deref().unwrap_or("-"), to, why.replace('\n', " "));
+            Ok(log.write_all(line.as_bytes())?)
+        })();
+        let _ = fs::remove_file(&lock);
+        result
+    }
+
+    /// Every move of a pointer, oldest first: time, from, to, why.
+    pub fn ref_log(&self, name: &str) -> Vec<(u64, String, String, String)> {
+        let text = fs::read_to_string(self.dir.join("refs").join(format!("{name}.log"))).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(4, ' ');
+                Some((parts.next()?.parse().ok()?, parts.next()?.to_string(), parts.next()?.to_string(), parts.next().unwrap_or("").to_string()))
+            })
+            .collect()
+    }
+}
+
+/// The directory to run git in for a repository whose shared directory is `common`.
+fn repo_dir(common: &Path) -> PathBuf {
+    if common.file_name().is_some_and(|name| name == ".git") { common.parent().unwrap().to_path_buf() } else { common.to_path_buf() }
+}
+
+/// Written beside and renamed, so that a reader never sees half of it.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<()> {
+    let beside = path.with_extension(format!("tmp{}", std::process::id()));
+    fs::write(&beside, bytes)?;
+    Ok(fs::rename(&beside, path)?)
 }

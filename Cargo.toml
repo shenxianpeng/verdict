@@ -1,26 +1,28 @@
 [package]
 name = "temsel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "A CI system for coding agents"
+description = "Continuous verification for coding agents: claims with evidence, judged by someone other than the author"
 license = "Apache-2.0"
+repository = "https://github.com/temsel/temsel"
 publish = false
 
 [dependencies]
-anyhow = "1.0.105"
-blake3 = "1.8.9"
-clap = { version = "4.6.10", features = ["derive", "env"] }
-libc = "0.2.192"
-regex = "1.13.2"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-tiny_http = "0.12.2"
-toml = "1.2.3"
-ureq = { version = "3", default-features = false }
+anyhow = "1"
+base64 = "0.22"
+blake3 = "1"
+clap = { version = "4", features = ["derive", "env"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+globset = "0.4"
+libc = "0.2"
+rand_core = { version = "0.6", features = ["getrandom"] }
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
 
 [dev-dependencies]
-jsonschema = { version = "0.68.0", default-features = false }
-tempfile = "3.27.0"
+tempfile = "3"
 
-
+[profile.release]
+debug = 1

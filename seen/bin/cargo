@@ -1,3 +1,0 @@
-#!/bin/sh
-# temsel-seen: notes which checks really ran, see docs/seen.md, and passes everything on.
-exec python3 "$(dirname "$0")/../seen.py" run cargo "$@"

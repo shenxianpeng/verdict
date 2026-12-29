@@ -1,92 +1,292 @@
-//! `temsel.toml`: the checks of a repository.
+//! `temsel.toml`: the oracle, the policy and whom to trust. It is always read
+//! from the baseline, never from the change that is being judged.
 
+use crate::git::Git;
+use crate::object;
 use anyhow::{Context, Result, bail};
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const FILE: &str = "temsel.toml";
 
-#[derive(Debug, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// The branch a failure is compared with.
-    #[serde(default = "main_branch")]
-    pub base: String,
     #[serde(default)]
-    pub check: BTreeMap<String, Check>,
+    pub oracle: Oracle,
+    #[serde(default, rename = "check", skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Check>,
+    #[serde(default, rename = "contract", skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<Contract>,
+    #[serde(default, rename = "budget", skip_serializing_if = "Vec::is_empty")]
+    pub budgets: Vec<Budget>,
+    #[serde(default, rename = "falsifier", skip_serializing_if = "Vec::is_empty")]
+    pub falsifiers: Vec<Falsifier>,
+    #[serde(default, rename = "probe", skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<Probe>,
+    #[serde(default)]
+    pub env: Env,
+    #[serde(default)]
+    pub policy: Policy,
+    #[serde(default)]
+    pub trust: Trust,
+    #[serde(default)]
+    pub merge: Merge,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Oracle {
+    /// The exam: files that the verifier takes from the baseline, whatever the
+    /// change did to them. A change to one is a proposal to change the oracle.
+    #[serde(default)]
+    pub sealed: Vec<String>,
+    /// Paths that no change may touch.
+    #[serde(default)]
+    pub forbidden: Vec<String>,
+}
+
+fn default_timeout() -> u64 {
+    600
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
-    /// Run by `sh -c`, at the root of the repository.
+    pub name: String,
+    /// Run by `sh -c` at the root of the tree.
     pub run: String,
-    /// Directories kept from one run to the next, such as `target`.
-    #[serde(default)]
-    pub outputs: Vec<String>,
-    /// What the check may read of `$HOME`, such as `.cargo`.
-    #[serde(default)]
-    pub home: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
+    /// How to read the output: `cargo`, `pytest`, `go`, `tap`, `junit:PATH`, or `auto`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
     /// Seconds.
-    #[serde(default = "ten_minutes")]
+    #[serde(default = "default_timeout")]
     pub timeout: u64,
-    /// The check asks for the size and times of a file only to see whether it
-    /// changed, as build tools do. A file it does not read then does not count.
-    #[serde(default)]
-    pub trust_stat: bool,
-    /// Gives the check `$TEMSEL_CACHE`, a directory that all checks with this
-    /// share, for a tool such as ccache that makes sure itself that what it
-    /// finds there still fits. It does not count as something the check read.
-    #[serde(default)]
-    pub cache: bool,
-    /// A check that may use the network is run each time.
+    /// The files it depends on. Empty: the whole tree. A result is used again
+    /// for every tree in which these files are the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    /// How to run one test alone, with `{}` for its name. Used to run a failure again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub one: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Contract {
+    pub name: String,
+    /// A command whose output is the interface, …
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
+    /// … or a file that is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    /// `strict`: any difference breaks it. `additive`: new lines are let in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    #[serde(default = "default_timeout")]
+    pub timeout: u64,
+}
+
+fn default_runs() -> u32 {
+    5
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Budget {
+    pub name: String,
+    pub run: String,
+    /// `time`: milliseconds the command takes. `stdout`: the last number it prints.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub measure: String,
+    #[serde(default = "default_runs")]
+    pub runs: u32,
+    /// The most it may be, whatever the baseline is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// The most it may grow against the baseline, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_regress: Option<f64>,
+    /// Run once before measuring, and not measured: a build.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prepare: String,
+    #[serde(default = "default_timeout")]
+    pub timeout: u64,
+}
+
+/// Something else that tries to refute a change: a fuzzer, a model that writes
+/// tests. It can only object, and only with a command that Temsel then runs itself.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Falsifier {
+    pub name: String,
+    pub run: String,
+    #[serde(default = "default_timeout")]
+    pub timeout: u64,
+}
+
+/// A claim about the baseline that is checked again and again after a merge.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    pub name: String,
+    pub run: String,
+    /// As for a budget. Without it, the command must only succeed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub measure: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default = "default_timeout")]
+    pub timeout: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Env {
+    /// Commands whose output is part of the environment: `rustc --version`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probe: Vec<String>,
+    /// Variables a command is given, besides PATH, HOME, LANG, TERM, TMPDIR and USER.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass: Vec<String>,
+    /// Variables that are secrets. A command gets them, and that is noted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+    /// Hosts and ports that commands may reach: `host:443`, `10.0.0.5:5432`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress: Vec<String>,
+    /// Whether commands have a network at all. Without one, an attempt fails and is noted.
     #[serde(default)]
     pub network: bool,
 }
 
-fn main_branch() -> String {
-    "main".into()
+fn default_files() -> u32 {
+    10
 }
 
-fn ten_minutes() -> u64 {
-    600
+fn default_lines() -> u32 {
+    400
+}
+
+/// How much a change may touch and still go in with no person looking.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    #[serde(default = "default_files")]
+    pub allow_files: u32,
+    #[serde(default = "default_lines")]
+    pub allow_lines: u32,
+    /// Every changed path must be under one of these. Empty: any path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_paths: Vec<String>,
+    /// Whether a run that could not be watched for network use and secrets may still be let in.
+    #[serde(default)]
+    pub allow_unwatched: bool,
+    /// Whether an intent must be sealed by an owner for a change to go in alone.
+    #[serde(default)]
+    pub owner_intent: bool,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Policy { allow_files: default_files(), allow_lines: default_lines(), allow_paths: Vec::new(), allow_unwatched: false, owner_intent: false }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Trust {
+    /// Who may seal the exam, approve what needs review, and roll back.
+    #[serde(default)]
+    pub owners: Vec<String>,
+    /// Whose verdicts count.
+    #[serde(default)]
+    pub verifiers: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Merge {
+    /// The branch that the baseline is. Empty: only Temsel's own pointer moves.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
 }
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self> {
-        let config: Config = toml::from_str(text).context(FILE)?;
-        for (name, check) in &config.check {
-            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-            if name.is_empty() || name.starts_with('-') || !name.chars().all(plain) {
-                bail!("{FILE}: check name {name:?} may hold only letters, digits, - and _, and not begin with -");
+        let config: Config = toml::from_str(text).with_context(|| format!("{FILE} is not right"))?;
+        let mut seen = std::collections::BTreeSet::new();
+        let names = config.checks.iter().map(|c| ("check", &c.name));
+        let names = names.chain(config.contracts.iter().map(|c| ("contract", &c.name)));
+        let names = names.chain(config.budgets.iter().map(|c| ("budget", &c.name)));
+        let names = names.chain(config.probes.iter().map(|c| ("probe", &c.name)));
+        for (kind, name) in names.chain(config.falsifiers.iter().map(|c| ("falsifier", &c.name))) {
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                bail!("{FILE}: a {kind}'s name is letters, digits, '-' and '_': {name:?}");
             }
-            for dir in check.outputs.iter().chain(&check.home) {
-                let inside = !dir.is_empty() && dir.split('/').all(|part| !matches!(part, "" | "." | ".."));
-                if !inside {
-                    bail!("{FILE}: check {name}: {dir:?} must be a relative path without . or ..");
-                }
+            if !seen.insert((kind, name)) {
+                bail!("{FILE}: two {kind}s are named {name}");
             }
-            if check.timeout == 0 {
-                bail!("{FILE}: check {name}: timeout must be at least 1 second");
+        }
+        for contract in &config.contracts {
+            if contract.run.is_empty() == contract.file.is_empty() {
+                bail!("{FILE}: contract {} needs either `run` or `file`", contract.name);
             }
+        }
+        for globs in [&config.oracle.sealed, &config.oracle.forbidden, &config.policy.allow_paths] {
+            Globs::new(globs)?;
         }
         Ok(config)
     }
+
+    /// As it is in a tree. A tree without the file has no oracle yet.
+    pub fn of_tree(git: &Git, tree: &str) -> Result<Self> {
+        match git.file(tree, FILE) {
+            Some(bytes) => Self::parse(&String::from_utf8_lossy(&bytes)),
+            None => bail!("the tree {} has no {FILE}", object::short(tree)),
+        }
+    }
+
+    /// The sealed files of a tree: the oracle's own file, and all that `sealed` names.
+    pub fn sealed(&self) -> Result<Globs> {
+        let mut globs = self.oracle.sealed.clone();
+        globs.push(FILE.to_string());
+        Globs::new(&globs)
+    }
+
+    /// One hash over everything the author must not move: this file and every sealed file.
+    pub fn seal(&self, git: &Git, tree: &str) -> Result<String> {
+        let sealed = self.sealed()?;
+        let files: BTreeMap<String, String> = git.files(tree)?.into_iter().filter(|(path, _)| sealed.matches(path)).collect();
+        Ok(object::hash(&serde_json::to_vec(&files)?))
+    }
 }
 
-impl Check {
-    /// Names the definition: two checks with the same one can share results.
-    /// `host` is what the check gets from the machine and does not read as a file.
-    pub fn id(&self, host: &[&str]) -> String {
-        let mut same = self.clone();
-        // How long a check may take does not change what it says.
-        same.timeout = 0;
-        same.outputs.sort();
-        same.home.sort();
-        let text = serde_json::to_string(&(std::env::consts::ARCH, host, same)).unwrap();
-        crate::inputs::hash(text.as_bytes())
+/// Paths by pattern: `*` stays inside a directory, `**` does not, and a
+/// pattern that names a directory means everything in it.
+pub struct Globs {
+    set: GlobSet,
+    pub empty: bool,
+}
+
+impl Globs {
+    pub fn new(patterns: &[String]) -> Result<Self> {
+        let mut builder = GlobSetBuilder::new();
+        for pattern in patterns {
+            let pattern = pattern.trim_end_matches('/');
+            for form in [pattern.to_string(), format!("{pattern}/**")] {
+                let glob = globset::GlobBuilder::new(&form).literal_separator(true).build();
+                builder.add(glob.with_context(|| format!("not a path pattern: {pattern:?}"))?);
+            }
+        }
+        let _ = Glob::new("*");
+        Ok(Globs { set: builder.build()?, empty: patterns.is_empty() })
+    }
+
+    pub fn matches(&self, path: &str) -> bool {
+        self.set.is_match(path)
     }
 }
 
@@ -95,18 +295,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_what_it_does_not_know() {
-        assert!(Config::parse("[check.a]\nrun='x'\nimage='rust:1'").is_err());
-        assert!(Config::parse("[check.a]\nrun='x'\noutputs=['../b']").is_err());
-        assert!(Config::parse("[check.a]\nrun='x'\noutputs=['/b']").is_err());
-        assert!(Config::parse("[check.a]\nrun='x'\ntimeout=0").is_err());
+    fn patterns_name_files_and_whole_directories() {
+        let globs = Globs::new(&["tests".into(), "src/*.rs".into(), "docs/**/*.md".into()]).unwrap();
+        for path in ["tests/a.rs", "tests/deep/b.py", "src/lib.rs", "docs/a/b/c.md", "docs/x.md"] {
+            assert!(globs.matches(path), "{path}");
+        }
+        for path in ["src/deep/lib.rs", "testsuite/a.rs", "docs/a.txt", "README.md"] {
+            assert!(!globs.matches(path), "{path}");
+        }
     }
 
     #[test]
-    fn id_follows_what_matters() {
-        let id = |s: &str| Config::parse(s).unwrap().check["a"].id(&[]);
-        assert_eq!(id("[check.a]\nrun='x'"), id("[check.a]\nrun='x'\ntimeout=5"));
-        assert_ne!(id("[check.a]\nrun='x'"), id("[check.a]\nrun='y'"));
-        assert_ne!(id("[check.a]\nrun='x'"), id("[check.a]\nrun='x'\nenv={A='1'}"));
+    fn a_small_file_is_enough_and_mistakes_are_named() {
+        let config = Config::parse("[[check]]\nname = \"test\"\nrun = \"true\"\n").unwrap();
+        assert_eq!(config.checks[0].timeout, 600);
+        assert_eq!(config.policy.allow_files, 10);
+        assert!(Config::parse("[[check]]\nname = \"a b\"\nrun = \"true\"\n").is_err());
+        assert!(Config::parse("[[check]]\nname = \"a\"\nrun = \"true\"\n[[check]]\nname = \"a\"\nrun = \"true\"\n").is_err());
+        assert!(Config::parse("[[contract]]\nname = \"a\"\n").is_err());
+        assert!(Config::parse("[oracle]\nseeled = []\n").is_err());
     }
 }

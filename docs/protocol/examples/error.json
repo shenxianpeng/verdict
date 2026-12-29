@@ -1,9 +1,0 @@
-{
-  "protocol": "temsel/1",
-  "result": "error",
-  "retryable": false,
-  "next": {
-    "action": "stop"
-  },
-  "note": "no check \"nosuch\"; there are: build, slow, unit"
-}
