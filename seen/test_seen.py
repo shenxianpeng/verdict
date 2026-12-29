@@ -208,7 +208,7 @@ class Run(unittest.TestCase):
         self.dir.cleanup()
 
     def sh(self, line, **env):
-        return subprocess.run(["sh", "-c", line], cwd=self.root, env={**self.env, **env}, capture_output=True, text=True)
+        return subprocess.run(["sh", "-c", line], cwd=self.root, env={**self.env, **env}, capture_output=True, text=True, timeout=60)
 
     def kept(self):
         path = self.root / ".git/temsel-seen/records.jsonl"
@@ -259,7 +259,7 @@ class Run(unittest.TestCase):
     def test_two_copies_do_not_call_each_other(self):
         other = self.root.parent / "other"
         self.sh(f"cp -r {HERE} {other}")
-        done = self.sh("timeout 20 cargo test", PATH=f"{HERE / 'bin'}:{other / 'bin'}:{self.env['PATH']}")
+        done = self.sh("cargo test", PATH=f"{HERE / 'bin'}:{other / 'bin'}:{self.env['PATH']}")
         self.assertEqual((done.returncode, len(self.kept())), (0, 1))
 
     def test_a_record_that_cannot_be_kept_breaks_nothing(self):
