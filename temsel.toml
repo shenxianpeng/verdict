@@ -1,4 +1,4 @@
-# The checks of this repository that Verdict can run on itself. The tests in
+# The checks of this repository that Temsel can run on itself. The tests in
 # tests/ make sandboxes of their own, which a check cannot: gate/gate.py runs
 # them next to these. Every check here is a rule of the gate, see docs/gate.md.
 

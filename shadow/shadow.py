@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks each push to a repository on GitHub with Verdict too, and compares the
+"""Checks each push to a repository on GitHub with Temsel too, and compares the
 answer with that of the CI it has. Only reads from that repository.
 
     shadow.py run WORK RESULTS --since 2026-12-28T00:00:00Z [--until ...]
@@ -24,7 +24,7 @@ WORKFLOW = "pre-commit-hooks.yml"
 SAME = {"cargo-tools": {"clippy", "format"}, "test (ubuntu-latest)": {"test"}}
 INDEX = "clang-tools-manager/static-binaries-index.json"
 HERE = pathlib.Path(__file__).resolve().parent
-VERDICT = os.environ.get("VERDICT", str(HERE.parent / "target/release/verdict"))
+TEMSEL = os.environ.get("TEMSEL", str(HERE.parent / "target/release/temsel"))
 
 
 def sh(*command, cwd=None, ok=True):
@@ -74,7 +74,7 @@ def jobs(commit):
 
 
 class Shadow:
-    """A copy of the repository, with a verdict.toml added to its main branch."""
+    """A copy of the repository, with a temsel.toml added to its main branch."""
 
     def __init__(self, work, index):
         self.repo = pathlib.Path(work).resolve() / "repo"
@@ -85,7 +85,7 @@ class Shadow:
             self.git("config", "user.name", "shadow")
             self.git("config", "user.email", "shadow@localhost")
             self.git("update-ref", "refs/shadow/main", "refs/remotes/origin/main")
-            # Verdict prefers origin/main to main, and here main is not that of GitHub.
+            # Temsel prefers origin/main to main, and here main is not that of GitHub.
             self.git("remote", "remove", "origin")
         self.git("fetch", "-q", f"https://github.com/{REPO}", "+refs/heads/main:refs/shadow/main")
 
@@ -119,42 +119,42 @@ class Shadow:
             print("cargo fetch:", done.stderr.strip()[-300:], flush=True)
         self.fetched.add(lock)
 
-    def verdict(self, *command):
-        return sh(VERDICT, *command, cwd=self.repo, ok=False)
+    def temsel(self, *command):
+        return sh(TEMSEL, *command, cwd=self.repo, ok=False)
 
     def ask(self, main, commits):
-        """What Verdict says of these commits, handed in together on this main."""
+        """What Temsel says of these commits, handed in together on this main."""
         for commit in [main, *commits]:
             self.dependencies(commit)
         self.git("checkout", "-q", "-f", "-B", "main", main)
         self.git("clean", "-qffdx")
-        (self.repo / "verdict.toml").write_text((HERE / "verdict.toml").read_text())
+        (self.repo / "temsel.toml").write_text((HERE / "temsel.toml").read_text())
         (self.repo / INDEX).write_bytes(self.index)
-        self.git("add", "-f", "verdict.toml", INDEX)
+        self.git("add", "-f", "temsel.toml", INDEX)
         # The same commit each time, so that nothing looks new.
         when = {"GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
-        subprocess.run(["git", "commit", "-qm", "Add verdict.toml"], cwd=self.repo, check=True, env={**os.environ, **when})
-        # Nothing that Verdict accepted before was merged, so each round starts anew.
-        self.git("update-ref", "-d", "refs/verdict/next")
-        for file in (self.repo / ".git/verdict").glob("queue.db*"):
+        subprocess.run(["git", "commit", "-qm", "Add temsel.toml"], cwd=self.repo, check=True, env={**os.environ, **when})
+        # Nothing that Temsel accepted before was merged, so each round starts anew.
+        self.git("update-ref", "-d", "refs/temsel/next")
+        for file in (self.repo / ".git/temsel").glob("queue.db*"):
             file.unlink()
         ids = {}
         for commit in commits:
-            done = self.verdict("submit", "--agent", commit, "--topic", commit, "--rev", commit)
+            done = self.temsel("submit", "--agent", commit, "--topic", commit, "--rev", commit)
             if done.returncode:
                 raise SystemExit(f"submit {commit}: {done.stdout[-500:]} {done.stderr[-1000:]}")
             ids[commit] = re.match(r"c-\d+", done.stdout)[0]
-        served = self.verdict("serve", "--until-idle")
+        served = self.temsel("serve", "--until-idle")
         numbers = re.search(r"(\d+) checks run, (\d+) reused, ([\d.]+) s", served.stdout)
         if served.returncode or not numbers:
             raise SystemExit(f"serve: {served.stdout[-500:]} {served.stderr[-1000:]}")
         said = {}
         for commit, name in ids.items():
-            done = self.verdict("wait", name, "--timeout", "0", "--json")
+            done = self.temsel("wait", name, "--timeout", "0", "--json")
             if done.returncode in (0, 1):
                 said[commit] = json.loads(done.stdout)
             else:
-                said[commit] = {"end": "main_broken", "text": self.verdict("status").stdout}
+                said[commit] = {"end": "main_broken", "text": self.temsel("status").stdout}
         return said, dict(checks=int(numbers[1]), reused=int(numbers[2]), cpu=float(numbers[3]))
 
 
@@ -261,7 +261,7 @@ def report(arguments):
     for job, line in differ:
         said = line["alone"] or line["verdict"]
         print(f"\nDIFFERS {job}: {line['commit']} {line['branch']} ({line['created']})")
-        print(f"  CI: {line['ci'][job]['attempts']}; Verdict: {said['end']} {said.get('check') or ''}")
+        print(f"  CI: {line['ci'][job]['attempts']}; Temsel: {said['end']} {said.get('check') or ''}")
         for finding in said.get("findings", [])[:3]:
             print(f"  {finding['place']} {finding['message'][:300]}")
 

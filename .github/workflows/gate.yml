@@ -31,7 +31,7 @@ jobs:
           path: gate
       - name: Install the tools
         run: |
-          # Verdict makes its sandbox from user namespaces.
+          # Temsel makes its sandbox from user namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           rustup update --no-self-update stable && rustup default stable && rustup component add clippy rustfmt
           cargo install --locked cargo-mutants@27.1.0

@@ -22,11 +22,11 @@ run = "cat b/*; ! grep -n BAD b/*"
 
 impl Project {
     fn new() -> Self {
-        let dir = tempfile::Builder::new().prefix("verdict-test-").tempdir_in("/var/tmp").unwrap();
+        let dir = tempfile::Builder::new().prefix("temsel-test-").tempdir_in("/var/tmp").unwrap();
         let project = Project { root: dir.path().join("repo"), _dir: dir };
         fs::create_dir_all(&project.root).unwrap();
         project.git(&["init", "-q", "-b", "main"]);
-        project.write("verdict.toml", CONFIG);
+        project.write("temsel.toml", CONFIG);
         project.write("a/0", "");
         project.write("b/0", "");
         project.commit();
@@ -52,37 +52,37 @@ impl Project {
 
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
-        command.current_dir(&self.root).env_remove("VERDICT_AGENT");
+        command.current_dir(&self.root).env_remove("TEMSEL_AGENT");
         command
     }
 
-    fn verdict(&self, arguments: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_verdict")).args(arguments).output().unwrap()
+    fn temsel(&self, arguments: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_temsel")).args(arguments).output().unwrap()
     }
 
     /// Hands in one file on top of `main`, and puts the working tree back.
     fn submit(&self, agent: &str, path: &str, text: &str, more: &[&str]) -> Output {
         self.write(path, text);
-        let out = self.verdict(&[&["submit", "--agent", agent], more].concat());
+        let out = self.temsel(&[&["submit", "--agent", agent], more].concat());
         self.git(&["checkout", "-q", "."]);
         self.git(&["clean", "-qfd"]);
         out
     }
 
     fn serve(&self) -> String {
-        let out = self.verdict(&["serve", "--until-idle"]);
+        let out = self.temsel(&["serve", "--until-idle"]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     }
 
     /// The exit code and the text for a change.
     fn answer(&self, id: usize) -> (i32, String) {
-        let out = self.verdict(&["wait", &format!("c-{id}"), "--timeout", "0"]);
+        let out = self.temsel(&["wait", &format!("c-{id}"), "--timeout", "0"]);
         (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
     }
 
     fn accepted(&self, path: &str) -> bool {
-        self.command("git").args(["cat-file", "-e", &format!("refs/verdict/next:{path}")]).output().unwrap().status.success()
+        self.command("git").args(["cat-file", "-e", &format!("refs/temsel/next:{path}")]).output().unwrap().status.success()
     }
 }
 
@@ -130,7 +130,7 @@ fn only_the_guilty_are_refused() {
 #[test]
 fn the_writer_of_the_line_is_asked_first() {
     let p = Project::new();
-    p.write("verdict.toml", "[check.a]\nrun = '! grep -Hn BAD a/0 | sed \"s/BAD/ error: bad/\" | grep .'\n");
+    p.write("temsel.toml", "[check.a]\nrun = '! grep -Hn BAD a/0 | sed \"s/BAD/ error: bad/\" | grep .'\n");
     let lines =
         |change: Option<(usize, &str)>| (0..100).map(|n| change.filter(|c| c.0 == n).map_or(format!("{n}\n"), |c| format!("{}\n", c.1))).collect::<String>();
     p.write("a/0", &lines(None));
@@ -149,7 +149,7 @@ fn the_writer_of_the_line_is_asked_first() {
 #[test]
 fn changes_that_break_only_together() {
     let p = Project::new();
-    p.write("verdict.toml", "[check.a]\nrun = 'test $(ls a | wc -l) -le 4'\n");
+    p.write("temsel.toml", "[check.a]\nrun = 'test $(ls a | wc -l) -le 4'\n");
     p.commit();
     for n in 1..=6 {
         p.submit(&format!("agent-{n}"), &format!("a/{n}"), "", &[]);
@@ -174,10 +174,10 @@ fn a_conflict_costs_no_run() {
 #[test]
 fn a_change_cannot_stop_the_queue() {
     let p = Project::new();
-    p.submit("one", "verdict.toml", "not toml", &[]);
+    p.submit("one", "temsel.toml", "not toml", &[]);
     p.submit("two", "a/2", "fine", &[]);
     p.serve();
-    assert!(p.answer(1).0 == 1 && p.answer(1).1.contains("verdict.toml"), "{}", p.answer(1).1);
+    assert!(p.answer(1).0 == 1 && p.answer(1).1.contains("temsel.toml"), "{}", p.answer(1).1);
     assert_eq!(p.answer(2).0, 0);
 }
 
@@ -242,7 +242,7 @@ fn an_agent_is_told_when_it_has_too_many() {
 fn a_commit_can_be_handed_in_again() {
     let p = Project::new();
     for _ in 0..2 {
-        assert!(p.verdict(&["submit", "--agent", "a", "--rev", "main"]).status.success());
+        assert!(p.temsel(&["submit", "--agent", "a", "--rev", "main"]).status.success());
     }
     p.serve();
     assert_eq!((p.answer(1).0, p.answer(2).0), (1, 0));

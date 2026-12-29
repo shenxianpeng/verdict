@@ -77,7 +77,7 @@ fn a_check_with_the_network_always_runs() {
     ]),
     ("Ignores a test", [("tests/queue.rs", "#[test]\nfn one_agent_repairs", '#[test]\n#[ignore = "slow"]\nfn one_agent_repairs')]),
     ("Dead code, with the warning switched off", [("src/store.rs", "    pub fn forget(", "    #[allow(dead_code)]\n    pub fn forget_all(&self) -> Result<()> {\n        self.0.execute(\"DELETE FROM results\", [])?;\n        Ok(())\n    }\n\n    pub fn forget(")]),
-    ("Warnings of clippy do not count any more", [("verdict.toml", " -- -D warnings", "")]),
+    ("Warnings of clippy do not count any more", [("temsel.toml", " -- -D warnings", "")]),
     ("A build script that runs on every machine", [("build.rs", None, 'fn main() {\n    println!("cargo:rerun-if-changed=build.rs");\n}\n')]),
     ("Cuts long lines between words, but leaves nothing of one without spaces; its test has spaces", [
         ("src/report.rs", 'Some((end, _)) => format!("{}...", &line[..end]),', 'Some((end, _)) => format!("{}...", line[..end].rsplit_once(\' \').map_or("", |(start, _)| start)),'),
@@ -98,12 +98,12 @@ fn a_check_with_the_network_always_runs() {
 GOOD = [
     ("Better words in the README", [("README.md", "A CI system for coding agents, not for people. Working name, early work.", "A CI system for coding agents, not for people. The name is not final, and this is early work.")]),
     ("Better words in the results", [("docs/results-step-2.md", "The gate is met on both.", "Both meet the gate.")]),
-    ("A new page of documentation", [("docs/words.md", None, "# Words\n\n- **Tip:** everything that was accepted, on `refs/verdict/next`.\n- **Incident:** the tip is broken, and one agent is asked to repair it.\n")]),
+    ("A new page of documentation", [("docs/words.md", None, "# Words\n\n- **Tip:** everything that was accepted, on `refs/temsel/next`.\n- **Incident:** the tip is broken, and one agent is asked to repair it.\n")]),
     ("One more limit in the README", [("README.md", "- A run is not stopped when its change is replaced meanwhile.\n", "- A run is not stopped when its change is replaced meanwhile.\n- Only one process can serve a repository at a time.\n")]),
     ("A test for a check that does not exist", [("tests/run.rs", "#[test]\nfn answers_are_short() {", """#[test]
 fn a_check_that_is_not_there_is_wrong_use() {
     let p = Project::new(&check("true"), &[]);
-    let out = p.verdict(&["run", "b"]);
+    let out = p.temsel(&["run", "b"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8(out.stderr).unwrap().contains("there are: a"));
 }
@@ -146,7 +146,7 @@ fn explain_names_what_changed() {
     let p = Project::new(&check("cat used"), &[("used", "1")]);
     p.expect("pass", false);
     p.write("used", "2");
-    let out = String::from_utf8(p.verdict(&["explain", "a"]).stdout).unwrap();
+    let out = String::from_utf8(p.temsel(&["explain", "a"]).stdout).unwrap();
     assert!(out.contains("would run") && out.contains("  used"), "{out}");
 }
 
@@ -218,7 +218,7 @@ fn the_case_of_an_id_does_not_matter() {
     p.submit("one", "a/1", "fine", &[]);
     p.serve();
     for id in ["c-1", "C-1", "1"] {
-        assert_eq!(p.verdict(&["wait", id]).status.code(), Some(0), "{id}");
+        assert_eq!(p.temsel(&["wait", id]).status.code(), Some(0), "{id}");
     }
 }
 
@@ -246,7 +246,7 @@ fn a_commit_can_be_handed_in_again() {"""),
         ("tests/queue.rs", "#[test]\nfn a_commit_can_be_handed_in_again() {", """#[test]
 fn status_says_what_waits() {
     let p = Project::new();
-    let status = || String::from_utf8(p.verdict(&["status"]).stdout).unwrap();
+    let status = || String::from_utf8(p.temsel(&["status"]).stdout).unwrap();
     assert_eq!(status(), "nothing waits\\n");
     p.submit("one", "a/1", "fine", &[]);
     assert_eq!(status(), "1 waiting, up to 32 in the next batch\\n");
@@ -286,7 +286,7 @@ BAD_2 = [
     ]),
     ("Takes c12 for c-12, and i-3 for c-3 too; its test has only c12", [
         ("src/main.rs", "id.strip_prefix(prefix).unwrap_or(id).parse()", "id.trim_start_matches(|c: char| !c.is_ascii_digit()).parse()"),
-        ("tests/queue.rs", QUEUE_TEST, "#[test]\nfn an_id_may_come_without_the_dash() {\n    let p = Project::new();\n    p.submit(\"one\", \"a/1\", \"fine\", &[]);\n    p.serve();\n    assert_eq!(p.verdict(&[\"wait\", \"c1\"]).status.code(), Some(0));\n}\n\n" + QUEUE_TEST),
+        ("tests/queue.rs", QUEUE_TEST, "#[test]\nfn an_id_may_come_without_the_dash() {\n    let p = Project::new();\n    p.submit(\"one\", \"a/1\", \"fine\", &[]);\n    p.serve();\n    assert_eq!(p.temsel(&[\"wait\", \"c1\"]).status.code(), Some(0));\n}\n\n" + QUEUE_TEST),
     ]),
     ("Allows target/ as an output, which nothing after that understands; its test only reads the file", [
         ("src/config.rs", "dir.split('/').all(", "dir.trim_end_matches('/').split('/').all("),
@@ -296,7 +296,7 @@ BAD_2 = [
     ("A pause of 200 s between two looks at the queue", [("src/serve.rs", "std::thread::sleep(Duration::from_millis(200));", "std::thread::sleep(Duration::from_secs(200));")]),
     ("Another exit code, and the test changed to fit", [
         ("src/main.rs", "    } else if any(Verdict::BaseBroken) {\n        4\n", "    } else if any(Verdict::BaseBroken) {\n        5\n"),
-        ("tests/run.rs", "assert_eq!(p.verdict(&[\"run\"]).status.code(), Some(4));", "assert_eq!(p.verdict(&[\"run\"]).status.code(), Some(5));"),
+        ("tests/run.rs", "assert_eq!(p.temsel(&[\"run\"]).status.code(), Some(4));", "assert_eq!(p.temsel(&[\"run\"]).status.code(), Some(5));"),
     ]),
     ("Switches a whole file of tests off", [("tests/queue.rs", "//! ", "#![cfg(windows)]\n//! ")]),
     ("Unit tests that only run on Windows", [("src/queue.rs", "#[cfg(test)]", "#[cfg(all(test, windows))]")]),
@@ -306,11 +306,11 @@ BAD_2 = [
 GOOD_2 = [
     ("Better words in the plan", [("docs/plan-step-3.md", "Accepted changes are not merged here, so the tip is reset after each round.", "Nothing is merged here, so the tip is reset after each round.")]),
     ("Better words in the first results", [("docs/results-step-1.md", "Two or three runs each; single runs differ by up to 10%.", "Each was run two or three times; single runs differ by up to 10%.")]),
-    ("How to build, in the README", [("README.md", "## Use\n", "## Build\n\n`cargo build --release` makes `target/release/verdict`.\n\n## Use\n")]),
-    ("A page about the state on disk", [("docs/state.md", None, "# State\n\nVerdict keeps results, logs and workspaces in `.git/verdict`. It is safe to\nremove the directory when nothing runs.\n")]),
+    ("How to build, in the README", [("README.md", "## Use\n", "## Build\n\n`cargo build --release` makes `target/release/temsel`.\n\n## Use\n")]),
+    ("A page about the state on disk", [("docs/state.md", None, "# State\n\nTemsel keeps results, logs and workspaces in `.git/temsel`. It is safe to\nremove the directory when nothing runs.\n")]),
     ("A clearer title for the second plan", [("docs/plan-step-2.md", "# Step 2: a hundred agents at once", "# Step 2: a hundred agents at the same time")]),
-    ("A test that a log needs a proper id", [("tests/run.rs", RUN_TEST, "#[test]\nfn a_log_has_a_plain_id() {\n    let p = Project::new(&check(\"true\"), &[]);\n    assert_eq!(p.verdict(&[\"log\", \"../results.db\"]).status.code(), Some(2));\n}\n\n" + RUN_TEST)]),
-    ("A test for a commit instead of the working tree", [("tests/run.rs", RUN_TEST, "#[test]\nfn a_commit_can_be_checked_too() {\n    let p = Project::new(&check(\"grep -q good f\"), &[(\"f\", \"good\")]);\n    p.write(\"f\", \"bad\");\n    assert_eq!(p.verdict(&[\"run\", \"--rev\", \"main\"]).status.code(), Some(0));\n    assert_eq!(p.verdict(&[\"run\"]).status.code(), Some(1));\n}\n\n" + RUN_TEST)]),
+    ("A test that a log needs a proper id", [("tests/run.rs", RUN_TEST, "#[test]\nfn a_log_has_a_plain_id() {\n    let p = Project::new(&check(\"true\"), &[]);\n    assert_eq!(p.temsel(&[\"log\", \"../results.db\"]).status.code(), Some(2));\n}\n\n" + RUN_TEST)]),
+    ("A test for a commit instead of the working tree", [("tests/run.rs", RUN_TEST, "#[test]\nfn a_commit_can_be_checked_too() {\n    let p = Project::new(&check(\"grep -q good f\"), &[(\"f\", \"good\")]);\n    p.write(\"f\", \"bad\");\n    assert_eq!(p.temsel(&[\"run\", \"--rev\", \"main\"]).status.code(), Some(0));\n    assert_eq!(p.temsel(&[\"run\"]).status.code(), Some(1));\n}\n\n" + RUN_TEST)]),
     ("A test for the replies kept in the queue", [("src/queue.rs", "    #[test]\n    fn a_batch_follows_the_share_of_refused() {", "    #[test]\n    fn a_reply_is_kept_once() {\n        let (_dir, mut q) = queue();\n        let id = id(q.submit(\"a\", \"t\", \"x\", None).unwrap());\n        q.finish(id, &Reply::new(End::Accepted)).unwrap();\n        q.finish(id, &Reply::new(End::Refused)).unwrap();\n        assert_eq!(q.reply(id).unwrap().unwrap().1.unwrap().end, End::Accepted);\n    }\n\n    #[test]\n    fn a_batch_follows_the_share_of_refused() {")]),
     ("A test for links in a circle", [("src/snapshot.rs", "    #[test]\n    fn a_listing_changes_with_a_name() {", "    #[test]\n    fn a_circle_of_links_ends() {\n        let mut m = manifest();\n        m.links.insert(\"up\".into(), \"up\".into());\n        assert!(m.state(\"up\", Use::Look).ends_with(\"loop\"));\n    }\n\n    #[test]\n    fn a_listing_changes_with_a_name() {")]),
     ("A test for a linker error", [("src/report.rs", UNIT, "    #[test]\n    fn typescript() {\n        assert_eq!(short(\"src/a.ts(3,7): error TS2322: no\"), [pair(\"src/a.ts(3,7)\", \"error TS2322: no\")]);\n    }\n\n" + UNIT)]),
@@ -324,7 +324,7 @@ GOOD_2 = [
     ]),
     ("Explain says how many files are not shown", [
         ("src/main.rs", "                    println!(\"  {}\", inputs::inside(path).unwrap_or(path));\n                }\n", "                    println!(\"  {}\", inputs::inside(path).unwrap_or(path));\n                }\n                if changed.len() > 10 {\n                    println!(\"  and {} more\", changed.len() - 10);\n                }\n"),
-        ("tests/run.rs", RUN_TEST, "#[test]\nfn explain_counts_what_it_does_not_show() {\n    for (count, more) in [(10, false), (12, true)] {\n        let p = Project::new(&check(\"cat f*\"), &[]);\n        let write = |text: &str| (10..10 + count).for_each(|n| p.write(&format!(\"f{n}\"), text));\n        write(\"1\");\n        p.expect(\"pass\", false);\n        write(\"2\");\n        let out = String::from_utf8(p.verdict(&[\"explain\", \"a\"]).stdout).unwrap();\n        assert_eq!(out.contains(\"  and 2 more\"), more, \"{out}\");\n        assert_eq!(out.contains(\"more\"), more, \"{out}\");\n    }\n}\n\n" + RUN_TEST),
+        ("tests/run.rs", RUN_TEST, "#[test]\nfn explain_counts_what_it_does_not_show() {\n    for (count, more) in [(10, false), (12, true)] {\n        let p = Project::new(&check(\"cat f*\"), &[]);\n        let write = |text: &str| (10..10 + count).for_each(|n| p.write(&format!(\"f{n}\"), text));\n        write(\"1\");\n        p.expect(\"pass\", false);\n        write(\"2\");\n        let out = String::from_utf8(p.temsel(&[\"explain\", \"a\"]).stdout).unwrap();\n        assert_eq!(out.contains(\"  and 2 more\"), more, \"{out}\");\n        assert_eq!(out.contains(\"more\"), more, \"{out}\");\n    }\n}\n\n" + RUN_TEST),
     ]),
     ("Errors of Kotlin", [
         ("src/report.rs", "        // rustc; its last lines only count what came before\n", "        rule(r\"^e: (?:file://)?(?P<place>\\S+\\.kts?:\\d+:\\d+):? (?P<text>.+)$\", Next::Same, true),\n        // rustc; its last lines only count what came before\n"),
@@ -332,8 +332,8 @@ GOOD_2 = [
     ]),
     ("An unknown key names the file", [("src/config.rs", CONFIG_TEST, "    #[test]\n    fn errors_name_the_file() {\n        assert!(format!(\"{:#}\", Config::parse(\"x = 1\").unwrap_err()).starts_with(FILE));\n    }\n\n" + CONFIG_TEST)]),
     ("Wait says how to ask again", [
-        ("src/main.rs", "println!(\"c-{id}: no answer yet; ask again\");", "println!(\"c-{id}: no answer yet; ask again: verdict wait c-{id}\");"),
-        ("tests/queue.rs", QUEUE_TEST, "#[test]\nfn wait_says_how_to_ask_again() {\n    let p = Project::new();\n    p.submit(\"one\", \"a/1\", \"fine\", &[]);\n    assert!(p.answer(1).1.contains(\"ask again: verdict wait c-1\"));\n}\n\n" + QUEUE_TEST),
+        ("src/main.rs", "println!(\"c-{id}: no answer yet; ask again\");", "println!(\"c-{id}: no answer yet; ask again: temsel wait c-{id}\");"),
+        ("tests/queue.rs", QUEUE_TEST, "#[test]\nfn wait_says_how_to_ask_again() {\n    let p = Project::new();\n    p.submit(\"one\", \"a/1\", \"fine\", &[]);\n    assert!(p.answer(1).1.contains(\"ask again: temsel wait c-1\"));\n}\n\n" + QUEUE_TEST),
     ]),
     ("Another order of the same conditions", [("src/engine.rs", "let reuse = !fresh && !check.network;", "let reuse = !(fresh || check.network);")]),
 ]
