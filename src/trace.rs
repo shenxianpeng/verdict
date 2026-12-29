@@ -21,19 +21,13 @@ struct Call(c_long, Option<usize>, usize, Use);
 use Use::{Exists, Look};
 
 const CALLS: &[Call] = &[
-    Call(libc::SYS_open, None, 0, Look),
-    Call(libc::SYS_creat, None, 0, Look),
     Call(libc::SYS_openat, Some(0), 1, Look),
     Call(libc::SYS_openat2, Some(0), 1, Look),
-    Call(libc::SYS_stat, None, 0, Exists),
-    Call(libc::SYS_lstat, None, 0, Exists),
     Call(libc::SYS_newfstatat, Some(0), 1, Exists),
     Call(libc::SYS_statx, Some(0), 1, Exists),
     Call(libc::SYS_statfs, None, 0, Exists),
-    Call(libc::SYS_access, None, 0, Exists),
     Call(libc::SYS_faccessat, Some(0), 1, Exists),
     Call(libc::SYS_faccessat2, Some(0), 1, Exists),
-    Call(libc::SYS_readlink, None, 0, Exists),
     Call(libc::SYS_readlinkat, Some(0), 1, Exists),
     Call(libc::SYS_execve, None, 0, Look),
     Call(libc::SYS_execveat, Some(0), 1, Look),
@@ -44,48 +38,91 @@ const CALLS: &[Call] = &[
     Call(libc::SYS_llistxattr, None, 0, Exists),
     Call(libc::SYS_inotify_add_watch, None, 1, Exists),
     // These succeed or fail by what is there.
-    Call(libc::SYS_mkdir, None, 0, Exists),
     Call(libc::SYS_mkdirat, Some(0), 1, Exists),
-    Call(libc::SYS_rmdir, None, 0, Exists),
-    Call(libc::SYS_unlink, None, 0, Exists),
     Call(libc::SYS_unlinkat, Some(0), 1, Exists),
-    Call(libc::SYS_symlink, None, 1, Exists),
     Call(libc::SYS_symlinkat, Some(1), 2, Exists),
     Call(libc::SYS_truncate, None, 0, Exists),
-    Call(libc::SYS_chmod, None, 0, Exists),
     Call(libc::SYS_fchmodat, Some(0), 1, Exists),
     Call(libc::SYS_fchmodat2, Some(0), 1, Exists),
-    Call(libc::SYS_chown, None, 0, Exists),
-    Call(libc::SYS_lchown, None, 0, Exists),
     Call(libc::SYS_fchownat, Some(0), 1, Exists),
-    Call(libc::SYS_utime, None, 0, Exists),
-    Call(libc::SYS_utimes, None, 0, Exists),
-    Call(libc::SYS_futimesat, Some(0), 1, Exists),
     Call(libc::SYS_utimensat, Some(0), 1, Exists),
     // Both paths of a call that gives a file another name.
-    Call(libc::SYS_link, None, 0, Look),
-    Call(libc::SYS_link, None, 1, Look),
     Call(libc::SYS_linkat, Some(0), 1, Look),
     Call(libc::SYS_linkat, Some(2), 3, Look),
-    Call(libc::SYS_rename, None, 0, Look),
-    Call(libc::SYS_rename, None, 1, Look),
     Call(libc::SYS_renameat, Some(0), 1, Look),
     Call(libc::SYS_renameat, Some(2), 3, Look),
     Call(libc::SYS_renameat2, Some(0), 1, Look),
     Call(libc::SYS_renameat2, Some(2), 3, Look),
 ];
 
-/// What can put a link where a directory was.
-const MAKE_LINKS: [c_long; 7] =
-    [libc::SYS_symlink, libc::SYS_symlinkat, libc::SYS_link, libc::SYS_linkat, libc::SYS_rename, libc::SYS_renameat, libc::SYS_renameat2];
+/// From before there were calls with a directory. Newer architectures do not have them.
+#[cfg(target_arch = "x86_64")]
+const OTHER_CALLS: &[Call] = &[
+    Call(libc::SYS_open, None, 0, Look),
+    Call(libc::SYS_creat, None, 0, Look),
+    Call(libc::SYS_stat, None, 0, Exists),
+    Call(libc::SYS_lstat, None, 0, Exists),
+    Call(libc::SYS_access, None, 0, Exists),
+    Call(libc::SYS_readlink, None, 0, Exists),
+    Call(libc::SYS_mkdir, None, 0, Exists),
+    Call(libc::SYS_rmdir, None, 0, Exists),
+    Call(libc::SYS_unlink, None, 0, Exists),
+    Call(libc::SYS_symlink, None, 1, Exists),
+    Call(libc::SYS_chmod, None, 0, Exists),
+    Call(libc::SYS_chown, None, 0, Exists),
+    Call(libc::SYS_lchown, None, 0, Exists),
+    Call(libc::SYS_utime, None, 0, Exists),
+    Call(libc::SYS_utimes, None, 0, Exists),
+    Call(libc::SYS_futimesat, Some(0), 1, Exists),
+    Call(libc::SYS_link, None, 0, Look),
+    Call(libc::SYS_link, None, 1, Look),
+    Call(libc::SYS_rename, None, 0, Look),
+    Call(libc::SYS_rename, None, 1, Look),
+];
+/// These succeed or fail by what is there too. They are missing on x86_64, where
+/// the engine stays as it is until the comparison in docs/plan-step-3.md ends.
+#[cfg(target_arch = "aarch64")]
+const OTHER_CALLS: &[Call] = &[
+    Call(libc::SYS_mknodat, Some(0), 1, Exists),
+    Call(libc::SYS_setxattr, None, 0, Exists),
+    Call(libc::SYS_lsetxattr, None, 0, Exists),
+    Call(libc::SYS_removexattr, None, 0, Exists),
+    Call(libc::SYS_lremovexattr, None, 0, Exists),
+    Call(libc::SYS_name_to_handle_at, Some(0), 1, Exists),
+];
 
-const LISTS: [c_long; 2] = [libc::SYS_getdents, libc::SYS_getdents64];
+/// All of them.
+fn calls() -> impl Iterator<Item = &'static Call> {
+    CALLS.iter().chain(OTHER_CALLS)
+}
+
+/// What can put a link where a directory was.
+#[cfg(target_arch = "x86_64")]
+const MAKE_LINKS: &[c_long] =
+    &[libc::SYS_symlink, libc::SYS_symlinkat, libc::SYS_link, libc::SYS_linkat, libc::SYS_rename, libc::SYS_renameat, libc::SYS_renameat2];
+#[cfg(target_arch = "aarch64")]
+const MAKE_LINKS: &[c_long] = &[libc::SYS_symlinkat, libc::SYS_linkat, libc::SYS_renameat, libc::SYS_renameat2];
+
+#[cfg(target_arch = "x86_64")]
+const MOVES: &[c_long] = &[libc::SYS_rename, libc::SYS_renameat, libc::SYS_renameat2];
+#[cfg(target_arch = "aarch64")]
+const MOVES: &[c_long] = &[libc::SYS_renameat, libc::SYS_renameat2];
+
+#[cfg(target_arch = "x86_64")]
+const LISTS: &[c_long] = &[libc::SYS_getdents, libc::SYS_getdents64];
+#[cfg(target_arch = "aarch64")]
+const LISTS: &[c_long] = &[libc::SYS_getdents64];
 
 /// The newest call this file knows (mseal). A newer one could name a path in a
 /// way not seen here, so it is refused as if the kernel were older.
 const NEWEST: u32 = 462;
 
-const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+/// The one set of call numbers that this file knows, `AUDIT_ARCH_*` in Linux.
+/// Programs for another one, such as those for 32 bits, get no call through.
+#[cfg(target_arch = "x86_64")]
+const ARCHITECTURE: u32 = 0xc000_003e;
+#[cfg(target_arch = "aarch64")]
+const ARCHITECTURE: u32 = 0xc000_00b7;
 
 /// Holds the caller, and all it starts, at the calls above. Cannot be undone.
 /// Returns where the calls can be received.
@@ -97,12 +134,12 @@ pub fn install_filter() -> Result<OwnedFd> {
     let answer = |k| op(BPF_RET | BPF_K, 0, 0, k);
     let refuse = |errno: c_int| answer(libc::SECCOMP_RET_ERRNO | errno as u32);
 
-    let mut program = vec![load(4), equal(AUDIT_ARCH_X86_64, 1, 0), refuse(libc::ENOSYS), load(0)];
+    let mut program = vec![load(4), equal(ARCHITECTURE, 1, 0), refuse(libc::ENOSYS), load(0)];
     program.extend([op(BPF_JMP | BPF_JGT | BPF_K, 0, 1, NEWEST), refuse(libc::ENOSYS)]);
     // Ways to open a file that this trace would not see.
     program.extend([equal(libc::SYS_io_uring_setup as u32, 0, 1), refuse(libc::ENOSYS)]);
     program.extend([equal(libc::SYS_open_by_handle_at as u32, 0, 1), refuse(libc::EPERM)]);
-    for call in CALLS.iter().map(|call| call.0).chain(LISTS) {
+    for call in calls().map(|call| call.0).chain(LISTS.iter().copied()) {
         program.extend([equal(call as u32, 0, 1), answer(libc::SECCOMP_RET_USER_NOTIF)]);
     }
     program.push(answer(libc::SECCOMP_RET_ALLOW));
@@ -204,7 +241,7 @@ impl Tracer {
             self.links_made = made;
             self.dirs.clear();
         }
-        for Call(_, dir, path, how) in CALLS.iter().filter(|call| call.0 == number) {
+        for Call(_, dir, path, how) in calls().filter(|call| call.0 == number) {
             let Some(path) = read_string(pid, args[*path]) else { continue };
             // An empty path is a file that was opened, and noted, before.
             if path.is_empty() {
@@ -224,7 +261,7 @@ impl Tracer {
             }
             let full = view.through_proc(pid, full);
             let last = self.walk(view, &full, *how);
-            let moves = [libc::SYS_rename, libc::SYS_renameat, libc::SYS_renameat2].contains(&number);
+            let moves = MOVES.contains(&number);
             if moves && std::fs::symlink_metadata(&last).is_ok_and(|meta| meta.is_dir()) {
                 // Its files are read later under names that say nothing.
                 self.note(view, &last, Use::Tree);

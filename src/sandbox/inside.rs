@@ -9,7 +9,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Error;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::ptr::null;
@@ -236,6 +236,12 @@ fn drop_capabilities() -> Result<()> {
 
 fn devices(dev: &Path) -> Result<()> {
     tmpfs(dev)?;
+    // Where anyone may write, Linux does not let `> null` open what belongs to
+    // someone else, so it works for root only. On x86_64 that stays as it is
+    // until the comparison in docs/plan-step-3.md ends.
+    if cfg!(target_arch = "aarch64") {
+        fs::set_permissions(dev, fs::Permissions::from_mode(0o755))?;
+    }
     for name in ["null", "zero", "full", "random", "urandom", "tty"] {
         File::create(dev.join(name))?;
         mount(Some(&Path::new("/dev").join(name)), &dev.join(name), None, libc::MS_BIND)?;

@@ -4,9 +4,9 @@
 //! `run` starts this program again as `temsel __sandbox`, because the
 //! namespaces must be entered by a process with one thread.
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_os = "linux"))]
 mod inside;
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_os = "linux"))]
 pub use inside::main;
 
 use crate::inputs::Paths;
@@ -22,13 +22,13 @@ use std::time::{Duration, Instant};
 
 /// Elsewhere this program can be built, but it cannot run a check.
 pub fn supported() -> Result<()> {
-    if cfg!(not(all(target_arch = "x86_64", target_os = "linux"))) {
-        bail!("checks run only on x86_64 Linux, for now; this is {} {}", std::env::consts::ARCH, std::env::consts::OS);
+    if cfg!(not(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_os = "linux"))) {
+        bail!("checks run only on x86_64 and arm64 Linux, for now; this is {} {}", std::env::consts::ARCH, std::env::consts::OS);
     }
     Ok(())
 }
 
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+#[cfg(not(all(any(target_arch = "x86_64", target_arch = "aarch64"), target_os = "linux")))]
 pub fn main() -> Result<()> {
     supported()
 }
