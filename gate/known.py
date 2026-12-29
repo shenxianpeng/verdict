@@ -2,7 +2,7 @@
 """Asks an engine about changes whose right answer is known, in a small project
 made for this. Prints each wrong answer.
 
-    known.py path/to/verdict
+    known.py path/to/temsel
 """
 
 import json
@@ -19,7 +19,7 @@ run = "grep -q hello words/* && ! ls words | grep -q bad"
 [check.tool]
 run = "test -x tool && ./tool"
 """
-FILES = {"sum.sh": "test $(cat a) -lt $(cat b)\n", "a": "1\n", "b": "5\n", "words/one": "hello\n", "tool": "#!/bin/sh\nexit 0\n", "other": "x\n", "verdict.toml": CONFIG}
+FILES = {"sum.sh": "test $(cat a) -lt $(cat b)\n", "a": "1\n", "b": "5\n", "words/one": "hello\n", "tool": "#!/bin/sh\nexit 0\n", "other": "x\n", "temsel.toml": CONFIG}
 # What is changed, and the check that must fail, if any. Each is asked after a
 # run that passed, so that a result which is wrongly reused shows.
 CHANGES = [

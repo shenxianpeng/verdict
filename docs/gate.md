@@ -9,13 +9,13 @@ answers, and merges nothing.** The answers to 40 made-up changes are in
 
 The change is judged as it would be after a merge with main.
 
-1. `verdict.toml`: format, clippy, unit tests. Then the tests in `tests/`,
-   outside Verdict, because they make sandboxes of their own.
+1. `temsel.toml`: format, clippy, unit tests. Then the tests in `tests/`,
+   outside Temsel, because they make sandboxes of their own.
 2. No test got weaker.
 3. The tests notice when a changed place is wrong.
 4. Nothing was changed that needs a person.
 
-This program, `verdict.toml` and the engine come from main, not from the change.
+This program, `temsel.toml` and the engine come from main, not from the change.
 Flaky, unknown, or broken on main: not merged.
 
 **A test got weaker** when a test of main does not run any more, an item in a
@@ -41,7 +41,7 @@ nothing, but then a person must agree.
 |---|---|---|
 | ordinary | `docs/`, `README.md`, `src/main.rs`, `tests/` | the above |
 | strict | the rest of `src/` | nothing is reused, and the new engine must be right about 11 changes with a known answer |
-| person | the gate, `verdict.toml`, workflows, dependencies, this page, any file no rule names | the above, then a person approves that one commit |
+| person | the gate, `temsel.toml`, workflows, dependencies, this page, any file no rule names | the above, then a person approves that one commit |
 
 Forks: their code is not run, and never merged by the gate.
 

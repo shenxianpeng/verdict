@@ -23,7 +23,7 @@ pub enum Verdict {
     Yours,
     /// It fails in the same way without the change.
     BaseBroken,
-    /// Verdict cannot tell.
+    /// Temsel cannot tell.
     Unknown,
 }
 
@@ -199,7 +199,7 @@ impl<'a> Engine<'a> {
         let cache = check.cache.then(|| self.repo.state.join("cache"));
         if let Some(cache) = &cache {
             std::fs::create_dir_all(cache)?;
-            env.insert("VERDICT_CACHE".into(), sandbox::CACHE.into());
+            env.insert("TEMSEL_CACHE".into(), sandbox::CACHE.into());
         }
         env.extend(check.env.clone());
         let spec = Spec {

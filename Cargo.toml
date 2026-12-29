@@ -1,5 +1,5 @@
 [package]
-name = "verdict"
+name = "temsel"
 version = "0.1.0"
 edition = "2024"
 description = "A CI system for coding agents"
