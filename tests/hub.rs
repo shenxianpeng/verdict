@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -366,6 +366,112 @@ fn main_is_repaired_from_outside() {
     w.commit("origin/main");
     w.git("hub", &["fetch", "-q"]);
     w.wait("one", &first, 0, "passed", "done");
+}
+
+/// A command that prints each answer when it comes, as it runs in the background.
+struct Told {
+    process: Child,
+    from: BufReader<ChildStdout>,
+}
+
+impl Told {
+    fn new(w: &World, at: &str, arguments: &[&str]) -> Self {
+        let mut process = w.remote(at, &w.token).args(["--protocol", "1"]).args(arguments).stdout(Stdio::piped()).spawn().unwrap();
+        Told { from: BufReader::new(process.stdout.take().unwrap()), process }
+    }
+
+    fn next(&mut self) -> Value {
+        let mut line = String::new();
+        self.from.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line:?}"))
+    }
+
+    /// The exit code, once it ended without another word.
+    #[track_caller]
+    fn end(mut self) -> i32 {
+        let mut rest = String::new();
+        self.from.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "");
+        self.process.wait().unwrap().code().unwrap()
+    }
+}
+
+#[test]
+fn answers_come_without_asking_again() {
+    let mut w = World::new(&CONFIG.replace("timeout = 2", "timeout = 20"));
+    let slow = w.submit("one", "slow", "3");
+    // They come while the first one is checked, so in the next batch.
+    std::thread::sleep(Duration::from_millis(500));
+    w.clone("two");
+    w.write("two/a/2", "BAD");
+    let mut two = Told::new(&w, "two", &["submit", "--agent", "two", "--watch"]);
+    let queued = two.next();
+    assert_eq!(queued["result"], "queued", "{queued}");
+    let bad = queued["change"].as_str().unwrap().to_string();
+    let mut both = Told::new(&w, "two", &["watch", &bad, &slow, &bad]);
+    // Neither the service nor the one that watches must be there all the time.
+    w.kill();
+    std::thread::sleep(Duration::from_secs(1));
+    w.start();
+    let refused = two.next();
+    assert_eq!((&refused["change"], &refused["result"], &refused["next"]["action"]), (&json!(bad), &json!("refused"), &json!("fix")));
+    assert_eq!(refused["checks"][0]["problems"][0]["file"], "a/2");
+    assert_eq!(two.end(), 1);
+    let mut answers = [both.next(), both.next()].map(|answer| (answer["change"].clone(), answer["result"].clone()));
+    answers.sort_by_key(|(change, _)| change.to_string());
+    assert_eq!(answers, [(json!(slow), json!("passed")), (json!(bad), json!("refused"))]);
+    assert_eq!(both.end(), 1);
+    // What was answered before is said at once.
+    let mut late = Told::new(&w, "one", &["watch", &slow]);
+    assert_eq!(late.next()["result"], "passed");
+    assert_eq!(late.end(), 0);
+
+    let other = w.add_token("other");
+    let (code, answer) = read(&w.remote("two", &other).args(["--protocol", "1", "watch", &bad]).output().unwrap());
+    assert_eq!((code, &answer["result"]), (2, &json!("error")));
+}
+
+#[test]
+fn an_answer_comes_at_once() {
+    let w = World::new(CONFIG);
+    let change = w.submit("one", "slow", "1");
+    let mut told = Told::new(&w, "one", &["watch", &change]);
+    assert_eq!(told.next()["result"], "passed");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let db = rusqlite::Connection::open(w.path("hub/.git/temsel/queue.db")).unwrap();
+    let finished: f64 = db.query_row("SELECT finished FROM changes", [], |row| row.get(0)).unwrap();
+    assert!(now - finished < 2.0, "{}", now - finished);
+}
+
+#[test]
+fn who_watches_is_asked_to_repair_main() {
+    let mut w = World::new(CONFIG);
+    w.write("origin/main/a/0", "BAD");
+    w.commit("origin/main");
+    w.kill();
+    w.start();
+    let first = w.submit("one", "b/1", "");
+    w.git("one", &["checkout", "-q", "-b", "other"]);
+    let second = w.submit("one", "b/2", "");
+    let mut told = Told::new(&w, "one", &["watch", &first, &second]);
+    // Once, though two changes wait for it. Nothing else can come, so it ends.
+    let answer = told.next();
+    assert_eq!((&answer["result"], &answer["incident"]), (&json!("repair"), &json!("i-1")));
+    assert_eq!(told.end(), 4);
+}
+
+#[test]
+fn watching_ends_at_some_time() {
+    let mut w = World::new(&CONFIG.replace("timeout = 2", "timeout = 20"));
+    let change = w.submit("one", "slow", "15");
+    let mut told = Told::new(&w, "one", &["watch", &change, "--timeout", "1"]);
+    assert_eq!(told.next()["result"], "queued");
+    assert_eq!(told.end(), 5);
+    w.kill();
+    let mut told = Told::new(&w, "one", &["watch", &change, "--timeout", "1"]);
+    let answer = told.next();
+    assert_eq!((&answer["result"], &answer["next"]["command"]), (&json!("unknown"), &json!(["temsel", "watch", change])));
+    assert_eq!(told.end(), 3);
 }
 
 #[test]

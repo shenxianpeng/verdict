@@ -195,6 +195,11 @@ fn a_change() {
     let answer = p.wait("c-2", 1, "conflict", "merge");
     assert_eq!((&answer["files"], &answer["next"]["ref"]), (&json!(["src/a"]), &json!("refs/temsel/next")));
     p.wait("c-4", 1, "replaced", "done");
+    // One line for each, in the order in which they are found.
+    let all = p.temsel(&["--protocol", "1", "watch", "c-1", "c-2"]);
+    let all = String::from_utf8(all.stdout).unwrap();
+    let all: Vec<Value> = all.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(all.iter().map(|answer| &answer["result"]).collect::<Vec<_>>(), ["accepted", "conflict"]);
     // The older form has the files in its note only.
     let older = p.temsel(&["wait", "c-2", "--json"]);
     let older: Value = serde_json::from_slice(&older.stdout).unwrap();
