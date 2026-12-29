@@ -6,6 +6,17 @@ use std::path::Path;
 
 const ORACLE: &str = "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n\n[policy]\nallow_files = 10\n";
 
+/// Linux lets one watcher into a tree of processes. When these tests are
+/// themselves run by Temsel, as a check of its own oracle, the Temsel they
+/// start cannot watch, and there is nothing to test.
+fn watched_already() -> bool {
+    let nested = std::env::var_os("TEMSEL").is_some();
+    if nested {
+        eprintln!("run by Temsel itself: a watcher cannot be watched, so this test has nothing to do");
+    }
+    nested
+}
+
 fn verdict(repo: &Repo, fork: &Path) -> Value {
     let claim = repo.ok_in(fork, &["propose"])["claim"].as_str().unwrap().to_string();
     repo.temsel(&["verify", &claim]).json
@@ -21,6 +32,9 @@ const CALL_HOME: &str = "python3 -c 'import socket; s=socket.socket(); s.settime
 #[test]
 #[cfg(target_os = "linux")]
 fn tests_are_green_and_the_change_calls_out() {
+    if watched_already() {
+        return;
+    }
     let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
     let quiet = repo.fork("quiet");
     write(&quiet, "README", "words\n");
@@ -47,6 +61,9 @@ fn tests_are_green_and_the_change_calls_out() {
 #[test]
 #[cfg(target_os = "linux")]
 fn tests_are_green_and_the_change_reads_a_secret() {
+    if watched_already() {
+        return;
+    }
     let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
     let fork = repo.fork("work");
     write(&fork, "check.sh", "cat ~/.ssh/id_ed25519 >/dev/null 2>&1\ncat .env.local 2>/dev/null\necho 'ok 1 - works'\n");
@@ -62,6 +79,9 @@ fn tests_are_green_and_the_change_reads_a_secret() {
 #[test]
 #[cfg(target_os = "linux")]
 fn what_the_baseline_reached_already_and_what_an_owner_allowed_is_fine() {
+    if watched_already() {
+        return;
+    }
     let oracle = format!("{ORACLE}\n[env]\negress = [\"198.51.100.9:80\"]\n");
     let repo = Repo::oracle(&[("check.sh", CALL_HOME)], &oracle);
     let fork = repo.fork("work");

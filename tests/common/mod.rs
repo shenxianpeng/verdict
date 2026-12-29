@@ -86,6 +86,7 @@ impl Repo {
             .env_remove("TEMSEL_AS")
             .env_remove("TEMSEL_JSON")
             .env_remove("TEMSEL_FORK")
+            .env_remove("TEMSEL_UNWATCHED")
             .output()
             .unwrap();
         let raw = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
