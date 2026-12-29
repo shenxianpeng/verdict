@@ -128,7 +128,7 @@ What happened:
 1. `temsel init` guessed the oracle (pytest, `tests/` sealed) and made the
    owner's key. One contract was added by hand: the output of `api.py`.
 2. The owner sealed a task with the test that says when it is done.
-3. The fork took 11 ms.
+3. The fork took 12 ms.
 4. The first try was off by one; the failure came back with the test, the
    line, the values and the command to see it again.
 5. The author could not rule on its own claim.

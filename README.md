@@ -1,5 +1,7 @@
 # Temsel
 
+[中文](README.zh-CN.md)
+
 **Verification for a time when agents write the code.**
 
 Today's CI answers one question: *did a fixed script exit with 0 on this
