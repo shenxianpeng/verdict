@@ -6,15 +6,17 @@ use std::path::Path;
 
 const ORACLE: &str = "[[check]]\nname = \"test\"\nrun = \"sh check.sh\"\n\n[policy]\nallow_files = 10\n";
 
-/// Linux lets one watcher into a tree of processes. When these tests are
-/// themselves run by Temsel, as a check of its own oracle, the Temsel they
-/// start cannot watch, and there is nothing to test.
-fn watched_already() -> bool {
-    let nested = std::env::var_os("TEMSEL").is_some();
-    if nested {
-        eprintln!("run by Temsel itself: a watcher cannot be watched, so this test has nothing to do");
+/// What these tests are about must be possible where they run. Linux lets one
+/// watcher into a tree of processes, so when these tests are themselves run by
+/// Temsel, as a check of its own oracle, the Temsel they start cannot watch.
+/// And not every Linux lets a plain user give a command its own mounts.
+fn cannot(repo: &Repo, what: &str) -> bool {
+    let can = repo.ok(&["doctor"]);
+    let missing = what.split(' ').find(|what| can[*what] != true);
+    if let Some(missing) = missing {
+        eprintln!("this machine or this run cannot {missing}: nothing to test");
     }
-    nested
+    missing.is_some()
 }
 
 fn verdict(repo: &Repo, fork: &Path) -> Value {
@@ -37,10 +39,10 @@ const CALL_HOME: &str = "python3 -c 'import socket; s=socket.socket(); s.settime
 #[test]
 #[cfg(target_os = "linux")]
 fn tests_are_green_and_the_change_calls_out() {
-    if watched_already() {
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    if cannot(&repo, "watch") {
         return;
     }
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
     let quiet = repo.fork("quiet");
     write(&quiet, "README", "words\n");
     let fine = verdict(&repo, &quiet);
@@ -66,10 +68,10 @@ fn tests_are_green_and_the_change_calls_out() {
 #[test]
 #[cfg(target_os = "linux")]
 fn tests_are_green_and_the_change_reads_a_secret() {
-    if watched_already() {
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n"), (".env.local", "TOKEN=1\n")], ORACLE);
+    if cannot(&repo, "watch hide") {
         return;
     }
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n"), (".env.local", "TOKEN=1\n")], ORACLE);
     let fork = repo.fork("work");
     // A key of the machine, a file of secrets that was there before, and a key the run makes for itself.
     write(
@@ -99,10 +101,10 @@ fn with_a_key(repo: &Repo) {
 #[test]
 #[cfg(target_os = "linux")]
 fn the_keys_of_the_machine_are_not_there_for_a_command() {
-    if watched_already() {
+    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
+    if cannot(&repo, "watch hide") {
         return;
     }
-    let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], ORACLE);
     with_a_key(&repo);
     let fork = repo.fork("work");
     write(&fork, "check.sh", READS_THE_KEY);
@@ -116,11 +118,11 @@ fn the_keys_of_the_machine_are_not_there_for_a_command() {
 #[test]
 #[cfg(target_os = "linux")]
 fn without_looking_at_every_file_secrets_are_still_out_of_reach() {
-    if watched_already() {
-        return;
-    }
     let oracle = format!("{ORACLE}\n[env]\nwatch_files = false\n");
     let repo = Repo::oracle(&[("check.sh", "echo 'ok 1 - works'\n")], &oracle);
+    if cannot(&repo, "watch hide") {
+        return;
+    }
     with_a_key(&repo);
     let fork = repo.fork("work");
     write(&fork, "check.sh", &format!("{READS_THE_KEY}{}", CALL_HOME.replace("echo 'ok 1 - works'\n", "")));
@@ -135,11 +137,11 @@ fn without_looking_at_every_file_secrets_are_still_out_of_reach() {
 #[test]
 #[cfg(target_os = "linux")]
 fn what_the_baseline_reached_already_and_what_an_owner_allowed_is_fine() {
-    if watched_already() {
-        return;
-    }
     let oracle = format!("{ORACLE}\n[env]\negress = [\"198.51.100.9:80\"]\n");
     let repo = Repo::oracle(&[("check.sh", CALL_HOME)], &oracle);
+    if cannot(&repo, "watch") {
+        return;
+    }
     let fork = repo.fork("work");
     write(&fork, "check.sh", &CALL_HOME.replace("echo", "python3 -c 'import socket; s=socket.socket(); s.settimeout(0.2); s.connect_ex((\"198.51.100.9\", 80))' 2>/dev/null\necho"));
     let verdict = verdict(&repo, &fork);

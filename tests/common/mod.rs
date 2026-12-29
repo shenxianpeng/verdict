@@ -87,17 +87,16 @@ impl Repo {
         if let Some(home) = &*self.user_home.borrow() {
             command.env("HOME", home);
         }
-        let out = command
+        command
             .current_dir(dir)
             .args(args)
             .env("TEMSEL_HOME", &self.home)
             .env_remove("TEMSEL_KEY")
             .env_remove("TEMSEL_AS")
             .env_remove("TEMSEL_JSON")
-            .env_remove("TEMSEL_FORK")
-            .env_remove("TEMSEL_UNWATCHED")
-            .output()
-            .unwrap();
+            .env_remove("TEMSEL_FORK");
+        // TEMSEL_UNWATCHED=1 cargo test: as on a machine that can neither watch a command nor place it.
+        let out = command.output().unwrap();
         let raw = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let json = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
         Out { code: out.status.code().unwrap_or(-1), json, raw }

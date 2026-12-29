@@ -57,6 +57,8 @@ struct Cli {
 enum Command {
     /// Start using Temsel in this repository
     Init,
+    /// What Temsel can do on this machine: watch commands, hide secrets, fork fast
+    Doctor,
     /// Keys: who seals, who claims, who rules
     Id {
         #[command(subcommand)]
@@ -231,6 +233,7 @@ fn main() {
 fn run(command: Command, dir: &Path) -> Result<Answer> {
     match command {
         Command::Init => init(dir),
+        Command::Doctor => doctor(),
         Command::Id { command: IdCommand::New { name } } => {
             let identity = Identity::create(&name)?;
             Ok(Answer::new(
@@ -363,6 +366,41 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
 }
 
 /// The store, an owner's key, and a first `temsel.toml` to edit and commit.
+/// What this machine lets Temsel do, found by trying.
+fn doctor() -> Result<Answer> {
+    let place = watch::can_place();
+    let tried = run::run(
+        &std::env::temp_dir(),
+        None,
+        "true",
+        std::time::Duration::from_secs(10),
+        &config::Env::default(),
+    );
+    let watched = tried.is_ok_and(|ran| ran.watched);
+    let root = unsafe { libc::geteuid() } == 0;
+    let fork = match (std::env::consts::OS, root) {
+        ("linux", true) => "overlay",
+        ("macos", _) => "clone",
+        _ => "clone where the file system can, else copy",
+    };
+    let mut text = Vec::new();
+    text.push(if watched {
+        "watch: yes. A verdict rules on what a change connects to and which secrets it opens.".to_string()
+    } else {
+        "watch: no. Egress and secrets are `unknown`, so a verdict here is REVIEW at best, unless [policy] allow_unwatched is set. Linux can watch.".to_string()
+    });
+    text.push(if place {
+        "place: yes. Every fork's commands run at one path, with the build of the baseline already there, and secrets of the machine are hidden from them.".to_string()
+    } else {
+        "place: no. Forks start with the files of the tree only and build for themselves, unless [env] movable is set; secrets of the machine are not hidden.".to_string()
+    });
+    text.push(format!("fork: {fork}"));
+    Ok(Answer::new(
+        json!({"watch": watched, "place": place, "hide": place, "fork": fork, "os": std::env::consts::OS}),
+        text.join("\n"),
+    ))
+}
+
 fn init(dir: &Path) -> Result<Answer> {
     let store = Store::init(dir)?;
     let owner = Identity::load_or_create("owner")?;

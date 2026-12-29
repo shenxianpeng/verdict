@@ -186,6 +186,10 @@ mod linux {
     pub fn can_place() -> bool {
         static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *CAN.get_or_init(|| {
+            // To try, on Linux, what a machine does that can do neither.
+            if std::env::var_os("TEMSEL_UNWATCHED").is_some() {
+                return false;
+            }
             let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
             let maps = [format!("{uid} {uid} 1\n"), format!("{gid} {gid} 1\n")];
             let mut probe = Command::new("true");

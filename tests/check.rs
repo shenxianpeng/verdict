@@ -71,8 +71,8 @@ fn a_test_that_passes_when_run_again_is_called_flaky() {
         .replace("\"sh tests/run.sh\"", "\"sh tests/extra.sh\"");
     let repo = Repo::oracle(&files, &oracle);
     let fork = repo.fork("work");
-    // The first run on the baseline left the mark behind; start as if it never ran.
-    std::fs::remove_file(fork.join(".flake")).unwrap();
+    // Where forks are warm, the first run on the baseline left the mark behind; start as if it never ran.
+    let _ = std::fs::remove_file(fork.join(".flake"));
     write(&fork, "README", "words\n");
     let out = repo.temsel_in(&fork, &["check"]);
     assert_eq!(out.json["checks"][0]["status"], "flaky", "{}", out.raw);
