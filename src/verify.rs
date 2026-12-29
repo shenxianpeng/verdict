@@ -77,12 +77,36 @@ pub struct Session<'a> {
     pub env: String,
     pub rulings: Vec<Ruling>,
     pub next: Vec<String>,
+    /// The name of the verifier's key, and its own fork of the baseline, made when first needed.
+    pub verifier: String,
+    pub base_fork: Option<Fork>,
 }
 
 impl Session<'_> {
+    /// A directory with the baseline's files, to run on what the baseline was not asked yet.
+    pub fn base_dir(&mut self) -> Result<std::path::PathBuf> {
+        if self.base_fork.is_none() {
+            let name = format!("v-base-{}-{}", short(&self.baseline.tree), std::process::id());
+            self.base_fork = Some(scratch(self.store, self.baseline, &name, &self.baseline.tree, &self.verifier)?);
+        }
+        Ok(self.base_fork.as_ref().unwrap().path.clone())
+    }
+
+    pub fn done(&mut self) {
+        if let Some(fork) = self.base_fork.take() {
+            let _ = fork::drop(self.store, &fork.name);
+        }
+    }
+
     pub fn rule(&mut self, property: &str, status: Status, code: &str, detail: impl Into<String>) -> &mut Ruling {
         self.rulings.push(Ruling { property: property.to_string(), status, code: code.to_string(), detail: detail.into(), failures: Vec::new(), evidence: Vec::new() });
         self.rulings.last_mut().unwrap()
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        self.done();
     }
 }
 
@@ -298,27 +322,20 @@ fn rule_on_checks(session: &mut Session, fork: &Fork, tree: &str, before: &[Foun
 }
 
 /// The baseline's own answers to the oracle, by a verifier. Asked once for each baseline.
-pub fn baseline_evidence(session: &Session, verifier: &str) -> Result<Vec<Found>> {
+pub fn baseline_evidence(session: &mut Session) -> Result<Vec<Found>> {
     let mut all = Vec::new();
-    let mut fork: Option<Fork> = None;
-    for check in &session.config.checks {
+    for check in &session.config.checks.clone() {
         let property = format!("check:{}", check.name);
         let spec = json!({"run": check.run, "format": check.format});
         let key = session.examiner.key(&property, &spec, &session.baseline.tree, &session.env, &check.inputs)?;
         let found = match session.examiner.known(&key) {
             Some(found) => found,
             None => {
-                if fork.is_none() {
-                    let name = format!("v-base-{}", short(&session.baseline.tree));
-                    fork = Some(scratch(session.store, session.baseline, &name, &session.baseline.tree, verifier)?);
-                }
-                session.examiner.check(check, &fork.as_ref().unwrap().path, &session.baseline.tree, &session.env)?
+                let dir = session.base_dir()?;
+                session.examiner.check(check, &dir, &session.baseline.tree, &session.env)?
             }
         };
         all.push(found);
-    }
-    if let Some(fork) = fork {
-        fork::drop(session.store, &fork.name)?;
     }
     Ok(all)
 }
@@ -348,7 +365,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     let about = snapshot::environment(store, &config)?;
     let env = object::hash(&serde_json::to_vec(&about)?);
     let examiner = Examiner { store, config: &config, signer: &verifier, trusted: Some(config.trust.verifiers.clone()), fresh };
-    let mut session = Session { store, config: &config, baseline: &baseline, examiner, env, rulings: Vec::new(), next: Vec::new() };
+    let mut session = Session { store, config: &config, baseline: &baseline, examiner, env, rulings: Vec::new(), next: Vec::new(), verifier: verifier.name.clone(), base_fork: None };
 
     let (intent, intent_by) = match &claim.intent {
         Some(intent) => {
@@ -395,7 +412,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
 
     // 3. The sealed oracle, run by the verifier, on the change with the exam as the baseline has it.
     let exam = with_files(store, &land, &baseline.tree, &touched.sealed, &Default::default())?;
-    let before = baseline_evidence(&session, &verifier.name)?;
+    let before = baseline_evidence(&mut session)?;
     let name = format!("v-{}", short(&id));
     let fork = scratch(store, &baseline, &name, &exam, &verifier.name)?;
     let after = rule_on_checks(&mut session, &fork, &exam, &before, false)?;
@@ -410,11 +427,21 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
         }
     }
     let _ = last;
+
+    // 5. Beyond red and green: interfaces and budgets, on the tree that would land.
+    if !session.rulings.iter().any(|r| r.status == Status::Refuted) {
+        let may_change = match &intent {
+            Some(intent) if by_owner => intent.may_change.clone(),
+            _ => Vec::new(),
+        };
+        crate::behaviour::rule_on_contracts(&mut session, &fork.path, &land, &may_change)?;
+        crate::behaviour::rule_on_budgets(&mut session, &fork.path, &land)?;
+    }
     if !accept.is_empty() && !session.rulings.iter().any(|r| r.status == Status::Refuted) {
         session.rule("done", Status::Holds, "", format!("the intent's own tests are in place: {}", accept.keys().cloned().collect::<Vec<_>>().join(", ")));
     }
 
-    // 5. How much it can break.
+    // 6. How much it can break.
     if radius.class != "small" {
         session.rule("radius", Status::Unknown, "large", format!("{} files and {} lines; the policy lets in {} and {} without a person", radius.files, radius.lines, config.policy.allow_files, config.policy.allow_lines));
     }
@@ -429,13 +456,14 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
 }
 
 fn finish(store: &Store, mut session: Session, verifier: &Identity, claim: &str, tree: String, radius: object::Radius) -> Result<Answer> {
+    session.done();
     let decision = decide(&session.rulings);
     match decision {
         Decision::Allow => session.next.push(format!("temsel merge {}", short(claim))),
         Decision::Review => session.next.push("a person must look: an owner runs `temsel approve`, then `temsel merge`".to_string()),
         Decision::Block => {}
     }
-    let verdict = Verdict { claim: claim.to_string(), baseline: session.baseline.snapshot.clone(), tree, decision, radius, rulings: session.rulings, next: session.next, at: object::now() };
+    let verdict = Verdict { claim: claim.to_string(), baseline: session.baseline.snapshot.clone(), tree, decision, radius, rulings: std::mem::take(&mut session.rulings), next: std::mem::take(&mut session.next), at: object::now() };
     let id = store.put(&verifier.sign(Object::new(Body::Verdict(verdict.clone()))))?;
     store.file_under("verdicts", claim, &id)?;
     let mut value = serde_json::to_value(&verdict)?;
@@ -544,9 +572,11 @@ pub fn establish(store: &Store, rev: &str, owner: &Identity, old: Option<&Baseli
     let (snapshot, _) = snapshot::make(store, &tree, about)?;
     let candidate = Baseline { snapshot, commit: commit.clone(), tree: tree.clone(), env: env.clone() };
     let examiner = Examiner { store, config: &config, signer: owner, trusted: Some(config.trust.verifiers.clone()), fresh: false };
-    let session = Session { store, config: &config, baseline: &candidate, examiner, env, rulings: Vec::new(), next: Vec::new() };
+    let mut session = Session { store, config: &config, baseline: &candidate, examiner, env, rulings: Vec::new(), next: Vec::new(), verifier: owner.name.clone(), base_fork: None };
     let found = if fork::has_warm(store, &tree) {
-        baseline_evidence(&session, &owner.name)?
+        let found = baseline_evidence(&mut session);
+        session.done();
+        found?
     } else {
         // Run where the files are written out, so that what the checks build is there for every fork.
         let dir = fork::checkout(store, &tree)?;

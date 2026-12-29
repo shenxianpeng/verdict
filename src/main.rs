@@ -4,6 +4,7 @@
 //! each with evidence, ruled on by someone other than the author.
 
 mod author;
+mod behaviour;
 mod config;
 mod exam;
 mod fork;
