@@ -5,12 +5,12 @@
   "next": {
     "action": "repair",
     "command": [
-      "verdict",
+      "temsel",
       "submit",
       "--repairs",
       "i-1"
     ],
-    "ref": "refs/verdict/next"
+    "ref": "refs/temsel/next"
   },
   "change": "c-1",
   "incident": "i-1",

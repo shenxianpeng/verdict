@@ -14,7 +14,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::ptr::null;
 
-/// What `verdict __sandbox` does.
+/// What `temsel __sandbox` does.
 pub fn main() -> Result<()> {
     let spec: Spec = serde_json::from_reader(std::io::stdin())?;
     let log = File::create(&spec.log).context("log")?;
@@ -162,7 +162,7 @@ fn finish_root(spec: &Spec) -> Result<()> {
     read_only(Path::new("/"), false)?;
     // Else the command could make a namespace of its own and mount in it.
     fs::write("/proc/sys/user/max_user_namespaces", "0")?;
-    check(unsafe { libc::sethostname(c"verdict".as_ptr(), 7) }, "sethostname")?;
+    check(unsafe { libc::sethostname(c"temsel".as_ptr(), 6) }, "sethostname")?;
     if !spec.network {
         loopback()?;
     }

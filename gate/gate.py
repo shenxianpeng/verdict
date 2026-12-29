@@ -8,7 +8,7 @@
 
 WORK is a clone of the repository that belongs to the gate alone. Everything
 that decides is taken from the base, never from the change: this program, the
-checks in verdict.toml, and the engine. Nothing here pushes; `judge` only
+checks in temsel.toml, and the engine. Nothing here pushes; `judge` only
 answers, and `after` moves a local ref when --ref names one.
 """
 
@@ -87,7 +87,7 @@ class Work:
         return None if done.returncode else done.stdout
 
     def write(self, tree, parents, message):
-        who = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "verdict gate"), ("EMAIL", "gate@localhost"))}
+        who = {f"GIT_{role}_{what}": value for role in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "temsel gate"), ("EMAIL", "gate@localhost"))}
         return sh("git", "commit-tree", tree, "-m", message, *[a for p in parents for a in ("-p", p)], cwd=self.root, **who).stdout.strip()
 
     def merge(self, onto, change, message, *more):
@@ -126,7 +126,7 @@ def errors(log):
     found = [problem(at, text) for text, at in re.findall(r"^(error(?:\[E\d+\])?: .+)\n\s*--> (\S+)", log, re.M)]
     if not found:
         panics = dict(re.findall(r"^thread '([^']+)'.* panicked at \S+\n(.+)", log, re.M))
-        found = [problem(name, panics.get(name, "failed")) for name in dict.fromkeys(re.findall(r"^test (\S+) \.\.\. FAILED$", log, re.M))]
+        found = [problem(name, panics.get(name, "failed"), test=True) for name in dict.fromkeys(re.findall(r"^test (\S+) \.\.\. FAILED$", log, re.M))]
     return found or [problem("", "\n".join(log.strip().splitlines()[-3:]), coarse=True)]
 
 
@@ -149,7 +149,7 @@ class Judge:
         if not kept.exists():
             sh("cargo", "build", "--release", "--locked", cwd=tree.root)
             kept.parent.mkdir(exist_ok=True)
-            shutil.copy2(tree.root / "target/release/verdict", kept)
+            shutil.copy2(tree.root / "target/release/temsel", kept)
         return kept
 
     def note(self, name, result, start, problems=(), **more):
@@ -157,11 +157,11 @@ class Judge:
         return result
 
     def by_engine(self, commit, fresh):
-        """The checks of verdict.toml. The first one that does not pass ends it."""
+        """The checks of temsel.toml. The first one that does not pass ends it."""
         start = time.time()
         done = sh(self.engine, "run", "--json", "--rev", commit, *(["--fresh"] if fresh else []), cwd=self.work.root, ok=False)
         if not done.stdout.strip():
-            return self.note("verdict", "unknown", start, [problem("verdict.toml", done.stderr.strip()[-400:], coarse=True)])
+            return self.note("temsel", "unknown", start, [problem("temsel.toml", done.stderr.strip()[-400:], coarse=True)])
         said = {"pass": "passed", "flaky": "flaky", "yours": "refused", "base_broken": "base_broken", "unknown": "unknown"}
         worst = "passed"
         for answer in json.loads(done.stdout):
@@ -182,8 +182,10 @@ class Judge:
         again = tree.tests(*which)
         if not again:
             return self.note(name, "flaky", start, first)
-        old = {p["fingerprint"] for p in self.before.tests(*which)}
-        mine = [p for p in again if p["fingerprint"] not in old]
+        # A test that fails on main says nothing about the change, however it fails.
+        same = lambda p: p["place"] if p.get("test") else p["fingerprint"]
+        old = {same(p) for p in self.before.tests(*which)}
+        mine = [p for p in again if same(p) not in old]
         return self.note(name, "refused", start, mine) if mine else self.note(name, "base_broken", start, again)
 
     def judge(self, change, exempt=()):
@@ -199,7 +201,7 @@ class Judge:
             self.reasons += rules.weakened(path, old, new)
             diff = rules.hunks(self.work.git("diff", "-U0", self.base, merged, "--", path))
             self.reasons += rules.skips(path, [line for hunk in diff for line in hunk["new"]])
-        judged = self.work.with_files_of(merged, self.base, "verdict.toml")
+        judged = self.work.with_files_of(merged, self.base, "temsel.toml")
         result = self.run(judged, paths, exempt)
         if result == "passed":
             result = "needs_approval" if self.reasons else "accepted"
@@ -331,7 +333,7 @@ class Judge:
     def program(self, tree):
         """The content of the program that a tree makes."""
         sh("cargo", "build", "--release", "--locked", "--offline", cwd=tree.root)
-        return hashlib.sha256((tree.root / "target/release/verdict").read_bytes()).hexdigest()
+        return hashlib.sha256((tree.root / "target/release/temsel").read_bytes()).hexdigest()
 
 
 def record_of(judge, kind, started, **more):

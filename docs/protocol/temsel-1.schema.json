@@ -245,7 +245,7 @@
           "type": "string"
         },
         "log": {
-          "description": "The id of the full log: `verdict log ID`.",
+          "description": "The id of the full log: `temsel log ID`.",
           "type": "string"
         }
       }

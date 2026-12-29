@@ -17,11 +17,11 @@ struct Project {
 impl Project {
     /// A repository with one commit on `main`, and a home of its own.
     fn new(config: &str, files: &[(&str, &str)]) -> Self {
-        let dir = tempfile::Builder::new().prefix("verdict-test-").tempdir_in("/var/tmp").unwrap();
+        let dir = tempfile::Builder::new().prefix("temsel-test-").tempdir_in("/var/tmp").unwrap();
         let project = Project { root: dir.path().join("repo"), home: dir.path().join("home"), _dir: dir };
         fs::create_dir_all(&project.root).unwrap();
         fs::create_dir_all(&project.home).unwrap();
-        project.write("verdict.toml", config);
+        project.write("temsel.toml", config);
         for (path, text) in files {
             project.write(path, text);
         }
@@ -52,13 +52,13 @@ impl Project {
         command
     }
 
-    fn verdict(&self, arguments: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_verdict")).args(arguments).output().unwrap()
+    fn temsel(&self, arguments: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_temsel")).args(arguments).output().unwrap()
     }
 
     /// The answer about the only check, or about the first one.
     fn run(&self) -> Value {
-        let out = self.verdict(&["run", "--json"]);
+        let out = self.temsel(&["run", "--json"]);
         let text = String::from_utf8_lossy(&out.stdout);
         let answers: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}{}", String::from_utf8_lossy(&out.stderr)));
         answers[0].clone()
@@ -67,7 +67,7 @@ impl Project {
     #[track_caller]
     fn expect(&self, verdict: &str, reused: bool) -> Value {
         let answer = self.run();
-        let log = answer["log"].as_str().map(|id| self.verdict(&["log", id]).stdout).unwrap_or_default();
+        let log = answer["log"].as_str().map(|id| self.temsel(&["log", id]).stdout).unwrap_or_default();
         assert_eq!(
             (answer["verdict"].as_str().unwrap(), answer["reused"].as_bool().unwrap()),
             (verdict, reused),
@@ -202,17 +202,17 @@ fn the_rest_of_the_machine_is_out_of_reach() {
     fs::write(p.home.join("secret"), "x").unwrap();
     let outside = tempfile::tempdir_in("/var/tmp").unwrap();
     let run = format!(
-        "test ! -e {home}/secret && test ! -e {repo}/verdict.toml && ! touch {out}/x && ! touch /x \
+        "test ! -e {home}/secret && test ! -e {repo}/temsel.toml && ! touch {out}/x && ! touch /x \
          && test -w $HOME && echo x > /tmp/x && test $(ls -d /proc/[0-9]* | wc -l) -lt 9 \
          && ! grep -q -v -e lo: -e '|' /proc/net/dev && ! unshare -Um true && echo x > /dev/null",
         home = p.home.display(),
         repo = p.root.display(),
         out = outside.path().display()
     );
-    p.write("verdict.toml", &check(&run));
+    p.write("temsel.toml", &check(&run));
     p.expect("pass", false);
     assert!(!outside.path().join("x").exists());
-    assert_eq!(p.git_status(), "M verdict.toml");
+    assert_eq!(p.git_status(), "M temsel.toml");
 }
 
 impl Project {
@@ -225,7 +225,7 @@ impl Project {
 fn a_failure_that_does_not_come_back_is_flaky() {
     let p = Project::new("[check.a]\nrun = 'test -e state/x || { touch state/x; exit 1; }'\noutputs = ['state']\n", &[("state/.keep", "")]);
     p.expect("flaky", false);
-    assert_eq!(p.verdict(&["run", "--fresh"]).status.code(), Some(0));
+    assert_eq!(p.temsel(&["run", "--fresh"]).status.code(), Some(0));
     // It is not kept as a pass, or as a failure.
     p.expect("pass", false);
 }
@@ -236,13 +236,13 @@ fn whose_fault() {
     p.git(&["checkout", "-q", "-b", "change"]);
     p.write("other", "");
     p.expect("base_broken", false);
-    assert_eq!(p.verdict(&["run"]).status.code(), Some(4));
+    assert_eq!(p.temsel(&["run"]).status.code(), Some(4));
     // The old problem on another line, and a new one.
     p.write("errors", "a.c:5:1: error: old\nb.c:1:1: error: new\n");
     let answer = p.expect("yours", false);
     assert_eq!(answer["findings"].as_array().unwrap().len(), 1);
     assert_eq!(answer["findings"][0]["message"], "error: new");
-    assert_eq!(p.verdict(&["run"]).status.code(), Some(1));
+    assert_eq!(p.temsel(&["run"]).status.code(), Some(1));
     p.write("errors", "");
     p.expect("pass", false);
 }
@@ -252,8 +252,8 @@ fn no_answer_is_not_kept() {
     let p = Project::new("[check.a]\nrun = 'sleep 60'\ntimeout = 1\n", &[]);
     p.expect("unknown", false);
     p.expect("unknown", false);
-    assert_eq!(p.verdict(&["run"]).status.code(), Some(3));
-    p.write("verdict.toml", &check("kill -9 $$"));
+    assert_eq!(p.temsel(&["run"]).status.code(), Some(3));
+    p.write("temsel.toml", &check("kill -9 $$"));
     p.expect("unknown", false);
     p.expect("unknown", false);
 }
@@ -317,30 +317,30 @@ fn audit_finds_what_the_trace_cannot_see() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     p.write("until", &(now + 3).to_string());
     p.expect("pass", false);
-    assert_eq!(p.verdict(&["audit"]).status.code(), Some(0));
+    assert_eq!(p.temsel(&["audit"]).status.code(), Some(0));
     std::thread::sleep(std::time::Duration::from_secs(4));
     p.expect("pass", true);
-    assert_eq!(p.verdict(&["audit"]).status.code(), Some(3));
+    assert_eq!(p.temsel(&["audit"]).status.code(), Some(3));
     p.expect("yours", false);
 }
 
 #[test]
 fn answers_are_short() {
     let p = Project::new(&check("for i in $(seq 500); do echo a$i.c:1:1: error: bad; done; exit 1"), &[]);
-    let out = String::from_utf8(p.verdict(&["run"]).stdout).unwrap();
+    let out = String::from_utf8(p.temsel(&["run"]).stdout).unwrap();
     assert!(out.lines().count() <= 8 && out.contains("a1.c:1:1: error: bad") && out.contains("and 497 more"), "{out}");
-    let explained = String::from_utf8(p.verdict(&["explain", "a"]).stdout).unwrap();
+    let explained = String::from_utf8(p.temsel(&["explain", "a"]).stdout).unwrap();
     assert!(explained.contains("reused"), "{explained}");
 }
 
 #[test]
 fn a_shared_cache_is_not_an_input() {
-    let run = "cat n; echo x >> $VERDICT_CACHE/f; test $(wc -l < $VERDICT_CACHE/f) = COUNT";
+    let run = "cat n; echo x >> $TEMSEL_CACHE/f; test $(wc -l < $TEMSEL_CACHE/f) = COUNT";
     let config = |count| format!("[check.a]\nrun = '{}'\ncache = true\n", run.replace("COUNT", count));
     let p = Project::new(&config("1"), &[("n", "1")]);
     p.expect("pass", false);
     p.expect("pass", true);
     // Another check, and it finds what the first one left.
-    p.write("verdict.toml", &config("2").replace("check.a", "check.b"));
+    p.write("temsel.toml", &config("2").replace("check.a", "check.b"));
     p.expect("pass", false);
 }

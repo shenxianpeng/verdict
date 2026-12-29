@@ -1,7 +1,7 @@
 //! One run of a command, alone: its own root, network and processes. The host is
 //! read-only, and `$HOME` and `/tmp` are new and empty.
 //!
-//! `run` starts this program again as `verdict __sandbox`, because the
+//! `run` starts this program again as `temsel __sandbox`, because the
 //! namespaces must be entered by a process with one thread.
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]

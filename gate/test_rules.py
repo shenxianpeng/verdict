@@ -113,6 +113,8 @@ class Again(unittest.TestCase):
 
     def test_a_moved_line_is_the_same(self):
         self.assertEqual(rules.fingerprint("src/a.rs:4:5", "got 17"), rules.fingerprint("src/a.rs:9:1", "got 3"))
+        self.assertEqual(rules.fingerprint("t", 'log "a78692c3b7" in /var/tmp/.tmpDe/x'), rules.fingerprint("t", 'log "0ff2c91d33" in /var/tmp/.tmpZQ/x'))
+        self.assertNotEqual(rules.fingerprint("t", "defaced"), rules.fingerprint("t", "effaced"))
         self.assertNotEqual(rules.fingerprint("src/a.rs:4", "x"), rules.fingerprint("src/b.rs:4", "x"))
 
 

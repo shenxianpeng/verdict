@@ -22,11 +22,11 @@ struct Project {
 
 impl Project {
     fn new() -> Self {
-        let dir = tempfile::Builder::new().prefix("verdict-test-").tempdir_in("/var/tmp").unwrap();
+        let dir = tempfile::Builder::new().prefix("temsel-test-").tempdir_in("/var/tmp").unwrap();
         let project = Project { root: dir.path().join("repo"), _dir: dir };
         fs::create_dir_all(project.root.join("src")).unwrap();
         project.git(&["init", "-q", "-b", "main"]);
-        project.write("verdict.toml", CONFIG);
+        project.write("temsel.toml", CONFIG);
         project.write("src/a", "good\n");
         project.write("slow", "0\n");
         project.commit();
@@ -50,20 +50,20 @@ impl Project {
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command.current_dir(&self.root);
-        for name in ["VERDICT_AGENT", "VERDICT_MODEL", "VERDICT_PROTOCOL"] {
+        for name in ["TEMSEL_AGENT", "TEMSEL_MODEL", "TEMSEL_PROTOCOL"] {
             command.env_remove(name);
         }
         command
     }
 
-    fn verdict(&self, arguments: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_verdict")).args(arguments).output().unwrap()
+    fn temsel(&self, arguments: &[&str]) -> Output {
+        self.command(env!("CARGO_BIN_EXE_temsel")).args(arguments).output().unwrap()
     }
 
     /// The answer, which must fit the schema, and what to do next.
     #[track_caller]
     fn ask(&self, arguments: &[&str], code: i32, result: &str, action: &str) -> Value {
-        let out = self.verdict(&[&["--protocol", "1"], arguments].concat());
+        let out = self.temsel(&[&["--protocol", "1"], arguments].concat());
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(text.lines().count(), 1, "{text}{}", String::from_utf8_lossy(&out.stderr));
         let answer = serde_json::from_str(&text).unwrap();
@@ -87,7 +87,7 @@ impl Project {
     }
 
     fn serve(&self) {
-        let out = self.verdict(&["serve", "--until-idle"]);
+        let out = self.temsel(&["serve", "--until-idle"]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
@@ -148,7 +148,7 @@ fn a_run() {
 
     p.write("src/a", "good\nBAD\n");
     let answer = p.ask(&["run"], 1, "failed", "fix");
-    assert_eq!(answer["next"]["command"], json!(["verdict", "run", "build"]));
+    assert_eq!(answer["next"]["command"], json!(["temsel", "run", "build"]));
     let problem = &answer["checks"][0]["problems"][0];
     assert_eq!((&problem["file"], &problem["line"], &problem["message"]), (&json!("src/a"), &json!(2), &json!("error: BAD")));
     p.write("src/a", "good\n\n\nBAD\n");
@@ -160,7 +160,7 @@ fn a_run() {
     p.ask(&["run", "build"], 4, "base_broken", "leave");
     p.write("slow", "3\n");
     let answer = p.ask(&["run", "slow"], 3, "unknown", "retry");
-    assert_eq!(answer["next"]["command"], json!(["verdict", "run", "slow"]));
+    assert_eq!(answer["next"]["command"], json!(["temsel", "run", "slow"]));
 }
 
 #[test]
@@ -172,14 +172,14 @@ fn a_wrong_request() {
     p.ask(&["wait", "c-1"], 2, "error", "stop");
     p.ask(&["submit", "--agent", "a", "--intent", &"x".repeat(201)], 2, "error", "stop");
     // Help is not an answer to a request.
-    assert!(p.verdict(&["--protocol", "1", "--help"]).status.success());
+    assert!(p.temsel(&["--protocol", "1", "--help"]).status.success());
 }
 
 #[test]
 fn a_change() {
     let p = Project::new();
     let answer = p.submit("a", "src/a", "better\n", &["--model", "m", "--intent", "Make it better"]);
-    assert_eq!((&answer["change"], &answer["next"]["command"]), (&json!("c-1"), &json!(["verdict", "wait", "c-1"])));
+    assert_eq!((&answer["change"], &answer["next"]["command"]), (&json!("c-1"), &json!(["temsel", "wait", "c-1"])));
     p.wait("c-1", 5, "queued", "wait");
     p.submit("b", "src/a", "BAD\n", &["--topic", "bad"]);
     p.submit("c", "src/a", "worse\n", &["--topic", "conflict"]);
@@ -193,10 +193,10 @@ fn a_change() {
     p.serve();
     p.wait("c-1", 0, "accepted", "done");
     let answer = p.wait("c-2", 1, "conflict", "merge");
-    assert_eq!((&answer["files"], &answer["next"]["ref"]), (&json!(["src/a"]), &json!("refs/verdict/next")));
+    assert_eq!((&answer["files"], &answer["next"]["ref"]), (&json!(["src/a"]), &json!("refs/temsel/next")));
     p.wait("c-4", 1, "replaced", "done");
     // The older form has the files in its note only.
-    let older = p.verdict(&["wait", "c-2", "--json"]);
+    let older = p.temsel(&["wait", "c-2", "--json"]);
     let older: Value = serde_json::from_slice(&older.stdout).unwrap();
     assert_eq!(older.as_object().unwrap().keys().collect::<Vec<_>>(), ["end", "findings", "note"]);
 
@@ -215,7 +215,7 @@ fn a_broken_main() {
     p.submit("b", "src/c", "", &[]);
     p.serve();
     let answer = p.wait("c-1", 4, "repair", "repair");
-    assert_eq!((&answer["incident"], &answer["next"]["command"]), (&json!("i-1"), &json!(["verdict", "submit", "--repairs", "i-1"])));
+    assert_eq!((&answer["incident"], &answer["next"]["command"]), (&json!("i-1"), &json!(["temsel", "submit", "--repairs", "i-1"])));
     // The other agent is told what it waits for.
     assert_eq!(p.wait("c-2", 5, "queued", "wait")["incident"], "i-1");
 }
@@ -229,7 +229,7 @@ struct Client {
 
 impl Client {
     fn new(p: &Project, modern: bool) -> Self {
-        let mut process = p.command(env!("CARGO_BIN_EXE_verdict")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut process = p.command(env!("CARGO_BIN_EXE_temsel")).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         Client { to: process.stdin.take(), from: BufReader::new(process.stdout.take().unwrap()), process, modern }
     }
 

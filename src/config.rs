@@ -1,10 +1,10 @@
-//! `verdict.toml`: the checks of a repository.
+//! `temsel.toml`: the checks of a repository.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const FILE: &str = "verdict.toml";
+pub const FILE: &str = "temsel.toml";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +36,7 @@ pub struct Check {
     /// changed, as build tools do. A file it does not read then does not count.
     #[serde(default)]
     pub trust_stat: bool,
-    /// Gives the check `$VERDICT_CACHE`, a directory that all checks with this
+    /// Gives the check `$TEMSEL_CACHE`, a directory that all checks with this
     /// share, for a tool such as ccache that makes sure itself that what it
     /// finds there still fits. It does not count as something the check read.
     #[serde(default)]

@@ -5,7 +5,7 @@
   "next": {
     "action": "retry",
     "command": [
-      "verdict",
+      "temsel",
       "submit"
     ],
     "after_seconds": 1

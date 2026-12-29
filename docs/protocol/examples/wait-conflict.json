@@ -5,10 +5,10 @@
   "next": {
     "action": "merge",
     "command": [
-      "verdict",
+      "temsel",
       "submit"
     ],
-    "ref": "refs/verdict/next"
+    "ref": "refs/temsel/next"
   },
   "change": "c-5",
   "files": [

@@ -10,7 +10,7 @@
     {
       "code": "gate_changed",
       "message": "changes the rules of the gate",
-      "file": "verdict.toml"
+      "file": "temsel.toml"
     }
   ]
 }

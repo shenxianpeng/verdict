@@ -118,7 +118,7 @@ fn call(id: &Value, tool: &str, arguments: &[String], running: &Running) {
                 name_the_tool(&mut answer);
                 json!({ "content": [{ "type": "text", "text": answer.to_string() }], "isError": answer["result"] == "error", "structuredContent": answer })
             }
-            Err(_) => json!({ "content": [{ "type": "text", "text": "verdict stopped without an answer" }], "isError": true }),
+            Err(_) => json!({ "content": [{ "type": "text", "text": "temsel stopped without an answer" }], "isError": true }),
         },
         Ok(None) => return,
         Err(error) => json!({ "content": [{ "type": "text", "text": format!("{error:#}") }], "isError": true }),
@@ -256,7 +256,7 @@ fn tools() -> Value {
             "submit",
             "Hand in the working tree as a change, to be checked and merged. Returns at once; ask for the answer with wait.".into(),
             json!({
-                "agent": text("Who you are. Needed unless VERDICT_AGENT is set"),
+                "agent": text("Who you are. Needed unless TEMSEL_AGENT is set"),
                 "topic": text("A newer change for the same topic replaces the older one. The branch when left out"),
                 "rev": text("A commit instead of the working tree"),
                 "repairs": text("The incident that this change repairs, such as i-3"),

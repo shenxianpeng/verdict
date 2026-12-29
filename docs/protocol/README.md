@@ -1,11 +1,7 @@
 # The protocol between Temsel and agents, version 1
 
-Temsel is the new name of Verdict. The program and its variables are still called
-`verdict` and `VERDICT_*`; they are renamed after 2027-01-11, and `next.command` with
-them.
-
-Draft: fields may still change until it is released. `verdict --protocol 1 ...`, or
-`VERDICT_PROTOCOL=1`, gives it for `run`, `submit` and `wait`, and for a wrong
+Draft: fields may still change until it is released. `temsel --protocol 1 ...`, or
+`TEMSEL_PROTOCOL=1`, gives it for `run`, `submit` and `wait`, and for a wrong
 request. The gate does not exist yet, so these are never sent so far: `stopped`,
 `needs_approval`, `add_test` and `seen`.
 
@@ -107,7 +103,7 @@ that no name can turn into shell code.
 
 ## Over MCP
 
-`verdict mcp`, started in the working tree, answers on standard input and output.
+`temsel mcp`, started in the working tree, answers on standard input and output.
 It speaks MCP 2026-07-28, and 2025-11-25 and 2025-06-18 for older clients.
 
 The tools are `run`, `submit`, `wait` and `log`. The first three return this

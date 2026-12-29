@@ -5,7 +5,7 @@
   "next": {
     "action": "wait",
     "command": [
-      "verdict",
+      "temsel",
       "wait",
       "c-1"
     ]

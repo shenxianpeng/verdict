@@ -128,7 +128,7 @@ impl Message {
     fn new(result: Outcome, action: Do, command: &[&str]) -> Self {
         let command = match command {
             [] => vec![],
-            _ => std::iter::once("verdict").chain(command.iter().copied()).map(String::from).collect(),
+            _ => std::iter::once("temsel").chain(command.iter().copied()).map(String::from).collect(),
         };
         Message {
             protocol: "temsel/1",
@@ -302,7 +302,7 @@ fn fingerprint(check: &str, place: Option<&str>, message: &str) -> String {
     format!("v1:{}", &inputs::hash(text.as_bytes())[..16])
 }
 
-/// Runs one check, or all when verdict.toml itself is what fails.
+/// Runs one check, or all when temsel.toml itself is what fails.
 fn run(check: &str) -> Vec<&str> {
     if check == config::FILE { vec!["run"] } else { vec!["run", check] }
 }

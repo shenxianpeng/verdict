@@ -49,6 +49,12 @@ one only. A second revert, asked for by hand, turned merging off, as the rules s
 The changes and the gate have the same author, who also knew the code. They are
 small. Real changes by agents may fail in other ways.
 
+## What follows
+
+Decided on 2026-12-29: the rules stay as they are, without a review by AI, and
+the gate only answers on real pull requests. Whether it may merge is decided
+again with what it says there.
+
 ## Round 1
 
 | bad | what | answer | why |
