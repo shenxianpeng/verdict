@@ -1,0 +1,9 @@
+{
+  "protocol": "temsel/1",
+  "result": "accepted",
+  "retryable": false,
+  "next": {
+    "action": "done"
+  },
+  "change": "c-1"
+}

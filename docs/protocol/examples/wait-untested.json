@@ -1,0 +1,27 @@
+{
+  "protocol": "temsel/1",
+  "result": "refused",
+  "retryable": false,
+  "next": {
+    "action": "add_test",
+    "command": [
+      "temsel",
+      "submit"
+    ]
+  },
+  "change": "c-13",
+  "checks": [
+    {
+      "name": "tested",
+      "result": "failed",
+      "problems": [
+        {
+          "file": "src/queue.rs",
+          "line": 88,
+          "message": "no test fails when `>=` becomes `>`",
+          "fingerprint": "v1:902ede870f67cc02"
+        }
+      ]
+    }
+  ]
+}

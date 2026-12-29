@@ -119,7 +119,7 @@ impl<'a> Server<'a> {
                 // One that conflicts only with another of the batch waits for its fate.
                 if let Err(files) = self.repo.merge(tip, &change.commit, "")? {
                     let note = Some(format!("conflicts in {}; merge {TIP} into it and submit again", files.join(", ")));
-                    self.queue.finish(change.id, &Reply { note, ..Reply::new(End::Conflict) })?;
+                    self.queue.finish(change.id, &Reply { note, files, ..Reply::new(End::Conflict) })?;
                 }
             }
             changes.retain(|c| merged.contains(&c.id));
@@ -178,7 +178,7 @@ impl<'a> Server<'a> {
             Ok(commit) => commit,
             Err(files) => {
                 let note = Some(format!("conflicts in {}; start from {TIP}", files.join(", ")));
-                self.queue.finish(change.id, &Reply { note, ..Reply::new(End::Conflict) })?;
+                self.queue.finish(change.id, &Reply { note, files, ..Reply::new(End::Conflict) })?;
                 return Ok(true);
             }
         };

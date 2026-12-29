@@ -1,0 +1,27 @@
+{
+  "protocol": "temsel/1",
+  "result": "base_broken",
+  "retryable": false,
+  "next": {
+    "action": "leave"
+  },
+  "checks": [
+    {
+      "name": "unit",
+      "result": "base_broken",
+      "problems": [
+        {
+          "test": "tests/t.py::test_x",
+          "message": "assert 1 == 2",
+          "fingerprint": "v1:0bcadd0521d9b26c"
+        }
+      ],
+      "log": "eb962f8936"
+    }
+  ],
+  "counts": {
+    "passed": 0,
+    "reused": 1,
+    "total": 1
+  }
+}

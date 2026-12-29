@@ -1,0 +1,34 @@
+{
+  "protocol": "temsel/1",
+  "result": "failed",
+  "retryable": false,
+  "next": {
+    "action": "fix",
+    "command": [
+      "temsel",
+      "run",
+      "build"
+    ]
+  },
+  "checks": [
+    {
+      "name": "build",
+      "result": "failed",
+      "problems": [
+        {
+          "file": "src/a.c",
+          "line": 3,
+          "column": 20,
+          "message": "error: ‘x1’ undeclared (first use in this function)",
+          "fingerprint": "v1:3b9dd8e585f1dfc4"
+        }
+      ],
+      "log": "906f01249e"
+    }
+  ],
+  "counts": {
+    "passed": 2,
+    "reused": 2,
+    "total": 3
+  }
+}

@@ -1,6 +1,8 @@
 mod config;
 mod engine;
 mod inputs;
+mod mcp;
+mod protocol;
 mod queue;
 mod report;
 mod sandbox;
@@ -15,7 +17,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use config::{Check, Config};
 use engine::{Answer, Engine, Verdict};
-use queue::{End, Incident, Queue, Reply, Submitted};
+use protocol::Message;
+use queue::{Claims, End, Incident, Queue, Reply, Submitted};
 use report::Finding;
 use serve::Server;
 use snapshot::{Manifest, Repo};
@@ -32,6 +35,9 @@ use std::time::{Duration, Instant};
 #[derive(Parser)]
 #[command(version)]
 struct Arguments {
+    /// Answer with one JSON object for agents, as docs/protocol says
+    #[arg(long, global = true, env = "TEMSEL_PROTOCOL", value_name = "VERSION", value_parser = ["1"])]
+    protocol: Option<String>,
     #[command(subcommand)]
     command: Action,
 }
@@ -65,6 +71,12 @@ enum Action {
         /// The incident that this change repairs, such as i-3
         #[arg(long)]
         repairs: Option<String>,
+        /// The model that made the change; kept as evidence only
+        #[arg(long, env = "TEMSEL_MODEL")]
+        model: Option<String>,
+        /// What the change is meant to do, in one sentence; kept as evidence only
+        #[arg(long)]
+        intent: Option<String>,
     },
     /// Wait for the answer to a change, such as c-12
     Wait {
@@ -92,25 +104,49 @@ enum Action {
     Log { id: String },
     /// Run checks whose results would be reused, and compare
     Audit { checks: Vec<String> },
+    /// Answer agents over MCP, on standard input and output
+    Mcp,
     #[command(name = "__sandbox", hide = true)]
     Sandbox,
 }
 
 const WRONG_USE: u8 = 2;
+const LONGEST_INTENT: usize = 200;
 
 fn main() -> ExitCode {
-    match act(Arguments::parse().command) {
+    let arguments = Arguments::try_parse().unwrap_or_else(|error| {
+        // It is not known yet which form was asked for.
+        let asked = std::env::args().any(|a| a == "--protocol" || a.starts_with("--protocol=")) || std::env::var_os("TEMSEL_PROTOCOL").is_some();
+        if error.use_stderr() && asked {
+            say(&Message::error(&error.to_string()));
+            std::process::exit(WRONG_USE.into());
+        }
+        error.exit()
+    });
+    let protocol = arguments.protocol.is_some();
+    match act(arguments.command, protocol) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("temsel: {error:#}");
+            if protocol {
+                say(&Message::error(&format!("{error:#}")));
+            } else {
+                eprintln!("temsel: {error:#}");
+            }
             ExitCode::from(WRONG_USE)
         }
     }
 }
 
-fn act(action: Action) -> Result<u8> {
+fn say(message: &Message) {
+    println!("{}", serde_json::to_string(message).expect("has only text and numbers"));
+}
+
+fn act(action: Action, protocol: bool) -> Result<u8> {
     if let Action::Sandbox = action {
         return sandbox::main().map(|()| 0);
+    }
+    if let Action::Mcp = action {
+        return mcp::serve().map(|()| 0);
     }
     if let Action::Run { .. } | Action::Serve { .. } | Action::Audit { .. } = action {
         sandbox::supported()?;
@@ -128,12 +164,14 @@ fn act(action: Action) -> Result<u8> {
             let mut answers = vec![];
             for (name, check) in chosen(&config, &checks)? {
                 let answer = engine.answer(name, check, &manifest, base.as_deref(), fresh)?;
-                if !json {
+                if !json && !protocol {
                     print(&answer);
                 }
                 answers.push(answer);
             }
-            if json {
+            if protocol {
+                say(&Message::run(&answers, rev.as_deref()));
+            } else if json {
                 println!("{}", serde_json::to_string(&answers)?);
             }
             Ok(exit_code(&answers))
@@ -181,7 +219,10 @@ fn act(action: Action) -> Result<u8> {
             }
             Ok(if wrong == 0 { 0 } else { 3 })
         }
-        Action::Submit { agent, topic, rev, repairs } => {
+        Action::Submit { agent, topic, rev, repairs, model, intent } => {
+            if intent.as_ref().is_some_and(|text| text.chars().count() > LONGEST_INTENT) {
+                bail!("--intent is longer than {LONGEST_INTENT} characters");
+            }
             let repairs = repairs.map(|id| number(&id, "i-")).transpose()?;
             let mut queue = queue_of(&repo)?;
             if let Some(id) = repairs
@@ -201,7 +242,12 @@ fn act(action: Action) -> Result<u8> {
                 repo.set_ref(&name, &commit, None)?;
             }
             let soon = |seconds: Option<f64>| seconds.map_or("no estimate yet".into(), |s| format!("about {:.0} s", s.max(1.0)));
-            match queue.submit(&agent, &topic, &commit, repairs)? {
+            let submitted = queue.submit(&agent, &topic, &commit, repairs, &Claims { model, intent })?;
+            if protocol {
+                say(&Message::submitted(&submitted));
+                return Ok(if matches!(submitted, Submitted::Queued { .. }) { 0 } else { TRY_LATER });
+            }
+            match submitted {
                 Submitted::Queued { id, ahead, seconds } => {
                     println!("c-{id}: queued, {ahead} ahead, {}", soon(seconds));
                     println!("  answer: temsel wait c-{id}");
@@ -221,18 +267,31 @@ fn act(action: Action) -> Result<u8> {
             loop {
                 let (agent, reply) = queue.reply(id)?.with_context(|| format!("no change c-{id}"))?;
                 if let Some(reply) = reply {
-                    print_reply(id, &reply, json)?;
+                    if protocol {
+                        say(&Message::reply(id, &reply));
+                    } else {
+                        print_reply(id, reply.clone(), json)?;
+                    }
                     return Ok(if reply.end == End::Accepted { 0 } else { 1 });
                 }
+                let incident = queue.incident()?;
                 // One agent is asked, and only until it handed in a repair.
-                if let Some(incident) = queue.incident()?.filter(|open| open.agent == agent)
+                if let Some(incident) = incident.as_ref().filter(|open| open.agent == agent)
                     && queue.repairs(incident.id)?.is_empty()
                 {
-                    print_incident(&incident, json)?;
+                    if protocol {
+                        say(&Message::repair(id, incident));
+                    } else {
+                        print_incident(incident, json)?;
+                    }
                     return Ok(4);
                 }
                 if Instant::now() >= end {
-                    println!("c-{id}: no answer yet; ask again");
+                    if protocol {
+                        say(&Message::waits(id, incident.as_ref()));
+                    } else {
+                        println!("c-{id}: no answer yet; ask again");
+                    }
                     return Ok(TRY_LATER);
                 }
                 std::thread::sleep(Duration::from_millis(200));
@@ -252,7 +311,7 @@ fn act(action: Action) -> Result<u8> {
             println!("{} checks run, {} reused, {:.1} s of CPU", server.checker.runs.into_inner(), server.checker.reused.into_inner(), cpu_seconds());
             Ok(0)
         }
-        Action::Sandbox => unreachable!(),
+        Action::Sandbox | Action::Mcp => unreachable!(),
     }
 }
 
@@ -279,9 +338,11 @@ fn cpu_seconds() -> f64 {
     of(libc::RUSAGE_SELF) + of(libc::RUSAGE_CHILDREN)
 }
 
-fn print_reply(id: i64, reply: &Reply, json: bool) -> Result<()> {
+fn print_reply(id: i64, mut reply: Reply, json: bool) -> Result<()> {
     if json {
-        println!("{}", serde_json::to_string(reply)?);
+        // shadow/shadow.py reads this form, which has them in the note only.
+        reply.files.clear();
+        println!("{}", serde_json::to_string(&reply)?);
         return Ok(());
     }
     let check = reply.check.as_deref().unwrap_or_default();

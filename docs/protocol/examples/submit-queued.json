@@ -1,0 +1,18 @@
+{
+  "protocol": "temsel/1",
+  "result": "queued",
+  "retryable": true,
+  "next": {
+    "action": "wait",
+    "command": [
+      "temsel",
+      "wait",
+      "c-6"
+    ],
+    "after_seconds": 1
+  },
+  "change": "c-6",
+  "queue": {
+    "ahead": 3
+  }
+}

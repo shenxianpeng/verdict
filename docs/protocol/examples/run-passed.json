@@ -1,0 +1,13 @@
+{
+  "protocol": "temsel/1",
+  "result": "passed",
+  "retryable": false,
+  "next": {
+    "action": "done"
+  },
+  "counts": {
+    "passed": 3,
+    "reused": 0,
+    "total": 3
+  }
+}

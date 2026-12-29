@@ -1,0 +1,17 @@
+{
+  "protocol": "temsel/1",
+  "result": "conflict",
+  "retryable": false,
+  "next": {
+    "action": "merge",
+    "command": [
+      "temsel",
+      "submit"
+    ],
+    "ref": "refs/temsel/next"
+  },
+  "change": "c-5",
+  "files": [
+    "src/a.c"
+  ]
+}

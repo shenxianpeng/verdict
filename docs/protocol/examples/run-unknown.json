@@ -1,0 +1,26 @@
+{
+  "protocol": "temsel/1",
+  "result": "unknown",
+  "retryable": true,
+  "next": {
+    "action": "retry",
+    "command": [
+      "temsel",
+      "run",
+      "slow"
+    ]
+  },
+  "checks": [
+    {
+      "name": "slow",
+      "result": "unknown",
+      "note": "no result after 2 s",
+      "log": "b306f0bb9d"
+    }
+  ],
+  "counts": {
+    "passed": 0,
+    "reused": 0,
+    "total": 1
+  }
+}
