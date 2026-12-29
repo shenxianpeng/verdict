@@ -3,8 +3,8 @@
 A CI system for coding agents, not for people. Early work.
 
 The name comes from *temse*, an old English word for a sieve. The project was
-called Verdict until now. The repository, the command, `verdict.toml` and the
-other names below still are, and change later.
+called Verdict before. The command, `verdict.toml` and the other names below
+still are, and change later.
 
 Temsel runs the checks of a repository in isolation, notes every file each
 check read, and answers in a few lines: the change passed, the change broke
