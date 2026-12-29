@@ -67,7 +67,8 @@ a minute and then says `unknown` and `retry`.
 - It listens only on an address of its own computer, since it speaks plain HTTP.
   From elsewhere: `ssh -L 8787:127.0.0.1:8787 HOST`.
 - A token is for a person or a group of agents. It can ask only about its own
-  changes, and holds at most `--most` places in the queue. Only a hash of it is kept.
+  changes, and holds at most `--most` places in the queue, and 3 more for repairs of
+  `main`. Only a hash of it is kept.
   A log can be read with any token by whoever knows its id.
 - Checks run code that agents wrote, and the sandbox is not a boundary against
   hostile code. Give tokens only to agents that you would let run code there, and

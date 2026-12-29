@@ -169,21 +169,22 @@ impl Queue {
             params![serde_json::to_string(&Reply::new(End::Replaced))?, now(), agent, topic, repairs],
         )?;
         let open: Vec<i64> = db
-            .prepare("SELECT id FROM changes WHERE agent = ?1 AND reply IS NULL AND repairs IS NULL ORDER BY id")?
-            .query_map([agent], |row| row.get(0))?
+            .prepare("SELECT id FROM changes WHERE agent = ?1 AND reply IS NULL AND (repairs IS NULL) = (?2 IS NULL) ORDER BY id")?
+            .query_map(params![agent, repairs], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let full = match (most, agent.split_once('/')) {
             (Some(most), Some((group, _))) => {
                 let all: i64 = db.query_row(
-                    "SELECT count(*) FROM changes WHERE reply IS NULL AND repairs IS NULL AND substr(agent, 1, length(?1)) = ?1",
-                    [format!("{group}/")],
+                    "SELECT count(*) FROM changes WHERE reply IS NULL AND (repairs IS NULL) = (?2 IS NULL) AND substr(agent, 1, length(?1)) = ?1",
+                    params![format!("{group}/"), repairs],
                     |row| row.get(0),
                 )?;
-                all as usize >= most
+                // Repairs have places of their own, so that one is never kept out by other changes.
+                all as usize >= if repairs.is_some() { PER_AGENT } else { most }
             }
             _ => false,
         };
-        if repairs.is_none() && (full || open.len() >= PER_AGENT) {
+        if full || repairs.is_none() && open.len() >= PER_AGENT {
             return Ok(Submitted::TooMany { open, seconds });
         }
         db.execute(
@@ -437,6 +438,18 @@ mod tests {
         q.finish(first, &Reply::new(End::Passed)).unwrap();
         let again = q.submit_once(Some("k"), Some(2), "lab/a", "1", "x", None, &Claims::default()).unwrap();
         assert_eq!((id(again), q.waiting().unwrap()), (first, 2));
+    }
+
+    #[test]
+    fn a_token_has_few_places_for_repairs() {
+        let (_dir, mut q) = queue();
+        let mut ask = |topic: &str, repairs| q.submit_once(None, Some(1), "lab/a", topic, "x", repairs, &Claims::default()).unwrap();
+        id(ask("1", None));
+        // Other changes that wait do not keep a repair out.
+        let repairs: Vec<_> = ["1", "2", "3"].iter().map(|topic| id(ask(topic, Some(1)))).collect();
+        assert!(matches!(ask("4", Some(1)), Submitted::TooMany { open, .. } if open == repairs));
+        // A newer one takes the place of the older one.
+        id(ask("3", Some(1)));
     }
 
     #[test]
