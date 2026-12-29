@@ -154,7 +154,7 @@ def literals(hunk):
 def fingerprint(place, message):
     """The idea of the protocol, not its value: that needs BLAKE3, which Python does not have."""
     file = re.sub(r"(:\d+)+$", "", place)
-    plain = re.sub(r"0x[0-9a-fA-F]+|/var/tmp/\S+|\d+", "#", f"{file} {message}")
+    plain = re.sub(r"0x[0-9a-fA-F]+|/var/tmp/\S+|\b(?=[a-f]*\d)[0-9a-f]{8,}\b|\d+", "#", f"{file} {message}")
     return "gate1:" + hashlib.sha256(plain.encode()).hexdigest()[:16]
 
 
