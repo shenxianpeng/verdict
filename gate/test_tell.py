@@ -20,7 +20,7 @@ class Tell(unittest.TestCase):
     def test_only_an_answer_that_can_be_counted(self):
         good = {"seen": 1, "places": 1, "progress": False}
         record = self.checked(seen={"gate1:a": good}, stopped={"rule": "topic", "fingerprint": "gate1:a"})
-        rules.count([record], "one", "topic", [{"fingerprint": "gate1:a"}], record["time"])
+        rules.count([record], "someone", "topic", [{"fingerprint": "gate1:a"}], record["time"])
         for wrong in [{"counts": None}, {"seen": None}, {"seen": {"a": 1}}, {"seen": {"a": {**good, "places": "1"}}}, {"stopped": {}}, {"stopped": "no"}]:
             with self.assertRaises(ValueError):
                 self.checked(**wrong)
@@ -30,8 +30,8 @@ class Tell(unittest.TestCase):
             tell.checked([], "abc", self.pull, [])
 
     def test_who_and_when_come_from_github(self):
-        record = self.checked(agent="another", topic="another", time="never")
-        self.assertEqual((record["agent"], record["topic"], record["pull"]), ("one", "topic", 7))
+        record = self.checked(agent="another", account="another", topic="another", time="never")
+        self.assertEqual((record["agent"], record["account"], record["topic"], record["pull"]), ("one", "someone", "topic", 7))
         self.assertIsInstance(record["time"], int)
         for body in [None, "Agent: ", "An Agent: x"]:
             self.assertEqual(tell.agent_of({**self.pull, "body": body}), "someone")

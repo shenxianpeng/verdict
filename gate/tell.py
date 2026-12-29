@@ -49,7 +49,7 @@ def checked(record, head, pull, files):
     touched = any(f.startswith(".github/") for f in files)
     if touched and record["result"] == "accepted":
         record = {**record, "result": "needs_approval", "next": {"action": "leave"}}
-    known = {"time": int(time.time()), "agent": agent_of(pull), "topic": pull["head"]["ref"], "pull": pull["number"]}
+    known = {"time": int(time.time()), "agent": agent_of(pull), "account": pull["user"]["login"], "topic": pull["head"]["ref"], "pull": pull["number"]}
     return {**record, **known, "workflow_changed": touched}
 
 
