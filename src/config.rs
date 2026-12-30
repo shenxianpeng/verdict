@@ -29,6 +29,8 @@ pub struct Config {
     pub env: Env,
     #[serde(default)]
     pub policy: Policy,
+    #[serde(default, skip_serializing_if = "Platforms::is_empty")]
+    pub platforms: Platforms,
     #[serde(default)]
     pub trust: Trust,
     #[serde(default)]
@@ -70,6 +72,15 @@ pub struct Check {
     /// How to run one test alone, with `{}` for its name. Used to run a failure again.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub one: String,
+    /// The systems it is run on. Empty: every one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<String>,
+}
+
+impl Check {
+    pub fn runs_on(&self, os: &str) -> bool {
+        self.on.is_empty() || self.on.iter().any(|on| on == os)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -213,9 +224,12 @@ pub struct Policy {
     /// and a file of tests can change what other tests see: that is the risk.
     #[serde(default)]
     pub allow_new_tests: bool,
-    /// Whether a run that could not be watched for network use and secrets may still be let in.
+    /// Whether a run that could not be watched for network use and secrets may
+    /// still let a change in: `true`, `false`, or the systems where it may,
+    /// such as `["macos", "windows"]`. Such evidence is weaker, and the verdict
+    /// says so either way.
     #[serde(default)]
-    pub allow_unwatched: bool,
+    pub allow_unwatched: Unwatched,
     /// Whether an intent must be sealed by an owner for a change to go in alone.
     #[serde(default)]
     pub owner_intent: bool,
@@ -228,8 +242,55 @@ impl Default for Policy {
             allow_lines: default_lines(),
             allow_paths: Vec::new(),
             allow_new_tests: false,
-            allow_unwatched: false,
+            allow_unwatched: Unwatched::default(),
             owner_intent: false,
+        }
+    }
+}
+
+/// The systems a change must be shown to work on.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Platforms {
+    /// `linux`, `macos`, `windows`. The oracle must have been run on each, by
+    /// someone whose word counts there; a system with no such run is `unknown`,
+    /// and so never `ALLOW`. Empty: only the system the verifier runs on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required: Vec<String>,
+}
+
+impl Platforms {
+    pub fn is_empty(&self) -> bool {
+        self.required.is_empty()
+    }
+}
+
+/// Where a run that nobody could watch may still count.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Unwatched {
+    Everywhere(bool),
+    On(Vec<String>),
+}
+
+impl Default for Unwatched {
+    fn default() -> Self {
+        Unwatched::Everywhere(false)
+    }
+}
+
+impl Unwatched {
+    pub fn allows(&self, os: &str) -> bool {
+        match self {
+            Unwatched::Everywhere(all) => *all,
+            Unwatched::On(systems) => systems.iter().any(|system| system == os),
+        }
+    }
+
+    fn systems(&self) -> &[String] {
+        match self {
+            Unwatched::Everywhere(_) => &[],
+            Unwatched::On(systems) => systems,
         }
     }
 }
@@ -243,6 +304,29 @@ pub struct Trust {
     /// Whose verdicts count.
     #[serde(default)]
     pub verifiers: Vec<String>,
+    /// Keys that may only say what the oracle did on one system, by system.
+    /// They rule on nothing. Where the code that is judged cannot be kept from
+    /// the key that signs (macOS and Windows, for now), a key that is lost
+    /// then speaks for that one system and for nothing else.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub witnesses: BTreeMap<String, Vec<String>>,
+}
+
+impl Trust {
+    /// Whose evidence counts for a system: every verifier, and that system's witnesses.
+    pub fn for_evidence_on(&self, os: &str) -> Vec<String> {
+        let mut keys = self.verifiers.clone();
+        keys.extend(self.witnesses.get(os).into_iter().flatten().cloned());
+        keys
+    }
+}
+
+/// Refuses a name that no system has, so that a slip (`macOS`, `win`) is not a system that never answers.
+pub fn known_system(name: &str) -> Result<()> {
+    if !crate::sys::SYSTEMS.contains(&name) {
+        bail!("{name:?} is not a system Temsel knows: {}", crate::sys::SYSTEMS.join(", "));
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -273,6 +357,11 @@ impl Config {
             if contract.run.is_empty() == contract.file.is_empty() {
                 bail!("{FILE}: contract {} needs either `run` or `file`", contract.name);
             }
+        }
+        let named = config.platforms.required.iter().chain(config.policy.allow_unwatched.systems());
+        let named = named.chain(config.trust.witnesses.keys());
+        for name in named.chain(config.checks.iter().flat_map(|c| &c.on)) {
+            known_system(name).with_context(|| format!("{FILE} is not right"))?;
         }
         for globs in [&config.oracle.sealed, &config.oracle.forbidden, &config.policy.allow_paths] {
             Globs::new(globs)?;
@@ -359,5 +448,24 @@ mod tests {
         );
         assert!(Config::parse("[[contract]]\nname = \"a\"\n").is_err());
         assert!(Config::parse("[oracle]\nseeled = []\n").is_err());
+    }
+
+    #[test]
+    fn systems_are_named_as_evidence_names_them() {
+        let config = Config::parse(
+            "[platforms]\nrequired = [\"linux\", \"macos\"]\n[trust]\nverifiers = [\"v\"]\n[trust.witnesses]\nmacos = [\"m\"]\n",
+        )
+        .unwrap();
+        assert_eq!(config.trust.for_evidence_on("macos"), vec!["v", "m"]);
+        assert_eq!(config.trust.for_evidence_on("windows"), vec!["v"]);
+        assert!(Config::parse("[platforms]\nrequired = [\"macOS\"]\n").is_err());
+        assert!(Config::parse("[trust.witnesses]\nwin = []\n").is_err());
+        let everywhere = Config::parse("[policy]\nallow_unwatched = true\n").unwrap().policy.allow_unwatched;
+        assert!(everywhere.allows("linux") && everywhere.allows("windows"));
+        let some = Config::parse("[policy]\nallow_unwatched = [\"macos\"]\n").unwrap().policy.allow_unwatched;
+        assert!(some.allows("macos") && !some.allows("linux"));
+        assert!(!Config::default().policy.allow_unwatched.allows("macos"));
+        assert!(Config::parse("[policy]\nallow_unwatched = [\"mac\"]\n").is_err());
+        assert!(Config::parse("[[check]]\nname = \"a\"\nrun = \"true\"\non = [\"darwin\"]\n").is_err());
     }
 }

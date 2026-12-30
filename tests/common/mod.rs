@@ -85,7 +85,13 @@ impl Repo {
     }
 
     pub fn temsel_in(&self, dir: &Path, args: &[&str]) -> Out {
+        self.temsel_with(dir, &[], args)
+    }
+
+    /// With these variables besides: `TEMSEL_TEST_OS` makes one machine stand for another system.
+    pub fn temsel_with(&self, dir: &Path, more: &[(&str, &str)], args: &[&str]) -> Out {
         let mut command = Command::new(env!("CARGO_BIN_EXE_temsel"));
+        command.env_remove("TEMSEL_TEST_OS").envs(more.iter().copied());
         if let Some(home) = &*self.user_home.borrow() {
             command.env("HOME", home);
         }

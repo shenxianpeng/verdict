@@ -279,29 +279,35 @@ pub fn rule_on_budgets(session: &mut Session, dir: &Path, tree: &str) -> Result<
     Ok(())
 }
 
-/// What the runs on the change reached that the runs on the baseline did not:
-/// addresses outside this machine, and secrets.
 /// A list for people: the first ten, and how many more there are.
 fn some(all: &[String]) -> String {
     let shown = all.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
     if all.len() > 10 { format!("{shown} and {} more", all.len() - 10) } else { shown }
 }
 
-pub fn rule_on_reach(session: &mut Session) {
-    if session.now.is_empty() {
+/// What the runs on the change reached that the runs on the baseline did not:
+/// addresses outside the machine, and secrets.
+///
+/// `os` is the system the runs were made on, `now` the runs on the change and
+/// `was` those on the baseline. Runs of one system are held against each
+/// other only: what Linux saw says nothing about what the change does on Windows.
+pub fn rule_on_reach(session: &mut Session, os: &str, now: &[Found], was: &[Found]) {
+    if now.is_empty() {
         return;
     }
-    let runs = || session.now.iter().chain(&session.was);
-    let unwatched = if session.config.policy.allow_unwatched {
-        (Status::Holds, "not watched, and the policy lets that in")
+    let runs = || now.iter().chain(was);
+    let unwatched = if session.config.policy.allow_unwatched.allows(os) {
+        (Status::Holds, format!("not watched on {os}, and the policy lets that in"))
     } else {
         (
             Status::Unknown,
-            "what the commands connect to and read could not be watched here; verify on Linux, or set allow_unwatched in [policy]",
+            format!(
+                "what the commands connect to and read could not be watched on {os}; an owner can let that in with [policy] allow_unwatched = [\"{os}\"]"
+            ),
         )
     };
     if runs().any(|found| !found.evidence.watched) {
-        session.rule("egress", unwatched.0, "not-watched", unwatched.1);
+        session.rule("egress", unwatched.0, "not-watched", unwatched.1.clone());
         session.rule("secrets", unwatched.0, "not-watched", unwatched.1);
         return;
     }
@@ -311,13 +317,12 @@ pub fn rule_on_reach(session: &mut Session) {
         runs.iter().flat_map(|found| pick(&found.evidence).iter().cloned()).collect()
     };
     let allowed = &session.config.env.egress;
-    let before = all(&session.was, |e| &e.egress);
-    let new: Vec<String> = all(&session.now, |e| &e.egress)
+    let before = all(was, |e| &e.egress);
+    let new: Vec<String> = all(now, |e| &e.egress)
         .into_iter()
         .filter(|to| !before.contains(to) && !allowed.contains(to))
         .collect();
-    let evidence: Vec<String> = session
-        .now
+    let evidence: Vec<String> = now
         .iter()
         .filter(|f| f.evidence.egress.iter().any(|to| new.contains(to)))
         .map(|f| f.id.clone())
@@ -352,11 +357,10 @@ pub fn rule_on_reach(session: &mut Session) {
         }
         return;
     }
-    let before = all(&session.was, |e| &e.secrets);
+    let before = all(was, |e| &e.secrets);
     let new: Vec<String> =
-        all(&session.now, |e| &e.secrets).into_iter().filter(|secret| !before.contains(secret)).collect();
-    let evidence: Vec<String> = session
-        .now
+        all(now, |e| &e.secrets).into_iter().filter(|secret| !before.contains(secret)).collect();
+    let evidence: Vec<String> = now
         .iter()
         .filter(|f| f.evidence.secrets.iter().any(|s| new.contains(s)))
         .map(|f| f.id.clone())

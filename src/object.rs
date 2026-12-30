@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The object format. A reader refuses what is newer than it knows.
-pub const FORMAT: u32 = 1;
+///
+/// 2: evidence names the system it was run on, a ruling the system it is about,
+/// an intent the systems it needs, a verdict each system apart.
+pub const FORMAT: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Object {
@@ -64,6 +67,10 @@ pub struct Intent {
     /// Contracts that this change is meant to change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_change: Vec<String>,
+    /// Systems the oracle must have been run on for this change, besides those
+    /// the baseline's `temsel.toml` names: `linux`, `macos`, `windows`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
     pub at: u64,
 }
 
@@ -146,6 +153,16 @@ pub struct Evidence {
     pub property: String,
     pub tree: String,
     pub env: String,
+    /// The system it was run on: `linux`, `macos`, `windows`. It is the
+    /// signer's word, as everything here is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub arch: String,
+    /// The question without the machine: the same on every system, so that the
+    /// answers of several systems to one question can be put side by side.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub question: String,
     pub run: String,
     /// `None` when it was killed or timed out.
     pub exit: Option<i32>,
@@ -210,6 +227,9 @@ pub enum Status {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Ruling {
     pub property: String,
+    /// The system this was found on. Empty: it is true of the change wherever it runs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub platform: String,
     pub status: Status,
     /// A short fixed word for the reason, for programs.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -220,6 +240,28 @@ pub struct Ruling {
     pub failures: Vec<Failure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+}
+
+/// One system in a verdict: whether the oracle was run there, by whom, and
+/// how much of the run could be seen.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Platform {
+    pub os: String,
+    /// Whether the baseline or the intent asks for this system.
+    pub required: bool,
+    /// The worst of the rulings about it. `unknown` also when nothing was run there.
+    pub status: Status,
+    /// Whether anything was run there at all.
+    pub ran: bool,
+    /// Whether every run there was watched: where it connects to, and its
+    /// reach for secrets. Evidence without that is weaker, and says so here.
+    pub watched: bool,
+    /// Who ran it: the verifier itself, or the signers of the evidence it took.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by: Vec<String>,
+    /// The environment of those runs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub env: String,
 }
 
 /// How much a change can break.
@@ -246,6 +288,9 @@ pub struct Verdict {
     pub decision: Decision,
     pub radius: Radius,
     pub rulings: Vec<Ruling>,
+    /// Each system the verdict speaks about, one line for each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<Platform>,
     /// The claims that were judged as one, in the order they land, this one
     /// among them. The verdict then holds for all of them at once and for no
     /// one of them alone: `tree` is what the baseline becomes with all of them.
@@ -334,7 +379,7 @@ mod tests {
         let bytes = object.bytes();
         assert_eq!(
             String::from_utf8_lossy(&bytes),
-            r#"{"at":7,"kind":"claim","property":"check:test","snapshot":"s","temsel":1}"#
+            r#"{"at":7,"kind":"claim","property":"check:test","snapshot":"s","temsel":2}"#
         );
         assert_eq!(Object::parse(&bytes).unwrap(), object);
     }
@@ -343,5 +388,7 @@ mod tests {
     fn a_newer_format_is_refused() {
         assert!(Object::parse(br#"{"temsel":99,"kind":"snapshot","tree":"t","env":"e"}"#).is_err());
         assert!(Object::parse(br#"{"kind":"snapshot","tree":"t","env":"e"}"#).is_err());
+        // What an older Temsel wrote is still read.
+        assert!(Object::parse(br#"{"temsel":1,"kind":"snapshot","tree":"t","env":"e"}"#).is_ok());
     }
 }

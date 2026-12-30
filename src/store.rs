@@ -101,6 +101,11 @@ impl Store {
         Object::parse(&bytes)
     }
 
+    /// The bytes of an object as they are kept, to hand to another store.
+    pub fn raw(&self, id: &str) -> Result<Vec<u8>> {
+        Ok(fs::read(self.object_path(&self.resolve(id)?))?)
+    }
+
     pub fn snapshot(&self, id: &str) -> Result<object::Snapshot> {
         match self.get(id)?.body {
             Body::Snapshot(snapshot) => Ok(snapshot),

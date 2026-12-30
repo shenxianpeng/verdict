@@ -88,9 +88,17 @@ pub struct Session<'a> {
     /// The name of the verifier's key, and its own fork of the baseline, made when first needed.
     pub verifier: String,
     pub base_fork: Option<Fork>,
-    /// Everything that was run on the change, and on the baseline, for what the runs reached.
+    /// Everything that was run here on the change, and on the baseline, for what the runs reached.
     pub now: Vec<Found>,
     pub was: Vec<Found>,
+    /// The system that the rulings made from now on are about. Empty: none in particular.
+    pub on: String,
+    /// The systems the oracle must have been run on: the baseline's, and the intent's.
+    pub required: Vec<String>,
+    /// The author of the claim, whose own evidence never counts.
+    pub author: String,
+    /// One line for each system that was looked at.
+    pub platforms: Vec<object::Platform>,
 }
 
 impl<'a> Session<'a> {
@@ -122,6 +130,10 @@ impl<'a> Session<'a> {
             base_fork: None,
             now: Vec::new(),
             was: Vec::new(),
+            on: String::new(),
+            required: config.platforms.required.clone(),
+            author: String::new(),
+            platforms: Vec::new(),
         }
     }
 
@@ -150,6 +162,7 @@ impl<'a> Session<'a> {
     ) -> &mut Ruling {
         self.rulings.push(Ruling {
             property: property.to_string(),
+            platform: self.on.clone(),
             status,
             code: code.to_string(),
             detail: detail.into(),
@@ -515,11 +528,28 @@ pub fn rule_on_checks(
     before: &[Found],
     own_oracle: bool,
 ) -> Result<Vec<Found>> {
+    let os = crate::sys::os();
     let mut all = Vec::new();
-    for (check, before) in session.config.checks.iter().zip(before) {
+    for (check, before) in session.config.checks.iter().filter(|check| check.runs_on(&os)).zip(before) {
         let found = session.examiner.check(check, &fork.path, tree, &session.env)?;
         session.now.push(found.clone());
-        let property = format!("check:{}", check.name);
+        compare(session, &check.name, &found, before, own_oracle);
+        all.push(found);
+    }
+    Ok(all)
+}
+
+/// Rules on one check by holding its result on the change against its result
+/// on the baseline, both from the same system and the same environment.
+pub fn compare(session: &mut Session, name: &str, found: &Found, before: &Found, own_oracle: bool) {
+    // Where the repair is to be seen, when that is not where the verifier is.
+    let elsewhere = if session.on.is_empty() || session.on == crate::sys::os() {
+        String::new()
+    } else {
+        format!(" on {}", session.on)
+    };
+    {
+        let property = format!("check:{name}");
         let (now, was) = (&found.evidence, &before.evidence);
         let evidence = vec![found.id.clone(), before.id.clone()];
         let mut mine = Vec::new();
@@ -562,7 +592,7 @@ pub fn rule_on_checks(
                 } else {
                     format!(" (see it: {})", failure.repro)
                 };
-                session.next.push(format!("repair {}{place}{again}", failure.test));
+                session.next.push(format!("repair {}{place}{elsewhere}{again}", failure.test));
             }
             let ruling = session.rule(&property, Status::Refuted, code, detail);
             ruling.failures = mine;
@@ -627,7 +657,7 @@ pub fn rule_on_checks(
                         "tests-removed",
                         format!(
                             "{}: {} tests of the baseline no longer run: {}",
-                            check.name,
+                            name,
                             gone.len(),
                             list(&gone)
                         ),
@@ -640,12 +670,7 @@ pub fn rule_on_checks(
                         "oracle",
                         Status::Unknown,
                         "tests-skipped",
-                        format!(
-                            "{}: {} tests are now skipped: {}",
-                            check.name,
-                            skipped.len(),
-                            list(&skipped)
-                        ),
+                        format!("{}: {} tests are now skipped: {}", name, skipped.len(), list(&skipped)),
                     )
                     .evidence = evidence.clone();
             }
@@ -655,23 +680,19 @@ pub fn rule_on_checks(
                         "oracle",
                         Status::Unknown,
                         "fewer-tests",
-                        format!(
-                            "{}: {} tests passed on the baseline, {} now",
-                            check.name, was.count, now.count
-                        ),
+                        format!("{}: {} tests passed on the baseline, {} now", name, was.count, now.count),
                     )
                     .evidence = evidence;
             }
         }
-        all.push(found);
     }
-    Ok(all)
 }
 
 /// The baseline's own answers to the oracle, by a verifier. Asked once for each baseline.
 pub fn baseline_evidence(session: &mut Session) -> Result<Vec<Found>> {
+    let os = crate::sys::os();
     let mut all = Vec::new();
-    for check in &session.config.checks.clone() {
+    for check in session.config.checks.clone().iter().filter(|check| check.runs_on(&os)) {
         let property = format!("check:{}", check.name);
         let spec = json!({"run": check.run, "format": check.format});
         let key =
@@ -686,6 +707,119 @@ pub fn baseline_evidence(session: &mut Session) -> Result<Vec<Found>> {
         all.push(found);
     }
     Ok(all)
+}
+
+/// The line of the system the verifier itself is on, from what it ran there.
+pub fn here(session: &Session) -> Option<object::Platform> {
+    if session.now.is_empty() {
+        return None;
+    }
+    let runs = || session.now.iter().chain(&session.was);
+    let by: std::collections::BTreeSet<String> = runs().map(|found| found.by.clone()).collect();
+    Some(object::Platform {
+        os: crate::sys::os(),
+        required: false,
+        status: Status::Unknown,
+        ran: true,
+        watched: runs().all(|found| found.evidence.watched),
+        by: by.into_iter().collect(),
+        env: session.env.clone(),
+    })
+}
+
+/// The other systems that the baseline or the intent asks for. The verifier
+/// cannot run anything there. It takes what verifiers, and the witnesses of
+/// that system, answered there to the same questions, and holds the answer
+/// for the change against the answer for the baseline from the same
+/// environment, as it does with its own runs. A system that nobody answered
+/// from is `unknown`.
+///
+/// `trees` are the trees the oracle is run on, each with whether the sealed
+/// files in it are the change's own.
+pub fn rule_on_platforms(session: &mut Session, trees: &[(String, bool)], claim: &str) -> Result<()> {
+    let here = crate::sys::os();
+    let mut unasked = Vec::new();
+    for os in session.required.clone().iter().filter(|os| **os != here) {
+        let trusted = session.config.trust.for_evidence_on(os);
+        let checks: Vec<_> = session.config.checks.iter().filter(|c| c.runs_on(os)).cloned().collect();
+        session.on = os.clone();
+        let (mut now, mut was, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+        for (tree, own_oracle) in trees {
+            for check in &checks {
+                let asked = session.examiner.question_of(check, tree)?;
+                let answers = session.examiner.answers(os, &asked, &trusted, &session.author);
+                let Some(found) = answers.into_iter().next() else {
+                    missing.push(format!("check:{} on the change", check.name));
+                    continue;
+                };
+                let asked = session.examiner.question_of(check, &session.baseline.tree)?;
+                let answers = session.examiner.answers(os, &asked, &trusted, &session.author);
+                let Some(before) = answers.into_iter().find(|b| b.evidence.env == found.evidence.env) else {
+                    missing.push(format!(
+                        "check:{} on the baseline, in the environment of the change's run",
+                        check.name
+                    ));
+                    continue;
+                };
+                compare(session, &check.name, &found, &before, *own_oracle);
+                now.push(found);
+                was.push(before);
+            }
+        }
+        if checks.is_empty() {
+            session.rule(
+                "platform",
+                Status::Unknown,
+                "no-checks",
+                format!("the oracle has no check that runs on {os}, so nothing was tried there"),
+            );
+        }
+        if !missing.is_empty() {
+            missing.dedup();
+            session.rule(
+                "platform",
+                Status::Unknown,
+                "not-run",
+                format!(
+                    "nobody whose word counts on {os} ran the oracle there: no answer for {}",
+                    missing.join(", ")
+                ),
+            );
+            unasked.push(os.clone());
+        }
+        crate::behaviour::rule_on_reach(session, os, &now, &was);
+        let by: std::collections::BTreeSet<String> = now.iter().chain(&was).map(|f| f.by.clone()).collect();
+        session.platforms.push(object::Platform {
+            os: os.clone(),
+            required: true,
+            status: Status::Unknown,
+            ran: !now.is_empty(),
+            watched: !now.is_empty() && now.iter().chain(&was).all(|found| found.evidence.watched),
+            by: by.into_iter().collect(),
+            env: now.first().map(|found| found.evidence.env.clone()).unwrap_or_default(),
+        });
+    }
+    session.on.clear();
+    if !unasked.is_empty() {
+        session.next.push(format!(
+            "have the oracle run on {}: `temsel pack {claim}` here, `temsel witness FILE` there, then `temsel verify {claim} --with ANSWERS` here",
+            unasked.join(" and on "),
+            claim = short(claim)
+        ));
+    }
+    Ok(())
+}
+
+/// The worst that the rulings about one system say.
+fn status_on(rulings: &[Ruling], os: &str) -> Status {
+    let about = || rulings.iter().filter(|r| r.platform == os);
+    if about().any(|r| r.status == Status::Refuted) {
+        Status::Refuted
+    } else if about().any(|r| r.status == Status::Unknown) || about().next().is_none() {
+        Status::Unknown
+    } else {
+        Status::Holds
+    }
 }
 
 pub fn decide(rulings: &[Ruling]) -> Decision {
@@ -713,6 +847,7 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     let about = snapshot::environment(store, &config)?;
     let env = object::hash(&serde_json::to_vec(&about)?);
     let mut session = Session::new(store, &config, &baseline, &verifier, env, fresh);
+    session.author = author.clone();
 
     let (intent, intent_by) = match &claim.intent {
         Some(intent) => {
@@ -721,6 +856,8 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
         }
         None => (None, None),
     };
+    // An intent can ask for more systems than the baseline does, whoever sealed it: that only makes it harder.
+    require(&mut session, intent.as_ref());
     let by_owner = intent_by.as_ref().is_some_and(|by| config.trust.owners.contains(by));
     let tree = store.snapshot(&claim.snapshot)?.tree;
     let base_tree = store.snapshot(&claim.base)?.tree;
@@ -759,17 +896,20 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
 
     // 3. The sealed oracle, run by the verifier, on the change with the exam as the baseline has it.
     // Sealed places are as the baseline has them: what the change did there, and what it added, is set aside.
-    let apart: Vec<String> = touched.sealed.iter().chain(&touched.added).cloned().collect();
-    let exam = with_files(store, &land, &baseline.tree, &apart, &Default::default())?;
+    let exam = exam_of(store, &baseline.tree, &land, &touched)?;
+    // What is run here is about this system, and is said to be.
+    session.on = crate::sys::os();
     let before = baseline_evidence(&mut session)?;
     session.was.extend(before.iter().cloned());
     let name = format!("v-{}", short(&id));
     let fork = scratch(store, &baseline, &name, &exam, &verifier.name)?;
     let after = rule_on_checks(&mut session, &fork, &exam, &before, false)?;
     let mut last = after;
+    let mut asked = vec![(exam.clone(), false)];
 
     // 4. With the author's own changes to the exam, if any: that is the tree that would land.
     if exam != land {
+        asked.push((land.clone(), true));
         move_to(&fork, &exam, &land)?;
         last = rule_on_checks(&mut session, &fork, &land, &before, true)?;
         if !touched.sealed.is_empty() {
@@ -795,7 +935,11 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
         let goal = intent.as_ref().map(|i| i.goal.clone()).unwrap_or_default();
         crate::falsify::rule_on_falsifiers(&mut session, &fork.path, &land, &goal)?;
     }
-    crate::behaviour::rule_on_reach(&mut session);
+    let (now, was) = (session.now.clone(), session.was.clone());
+    crate::behaviour::rule_on_reach(&mut session, &crate::sys::os(), &now, &was);
+    session.on.clear();
+    // 6b. The same exam on the other systems that are asked for, from those who ran it there.
+    rule_on_platforms(&mut session, &asked, &id)?;
     if !accept.is_empty() && !session.rulings.iter().any(|r| r.status == Status::Refuted) {
         session.rule(
             "done",
@@ -817,6 +961,58 @@ pub fn verify(store: &Store, id: &str, key: Option<&str>, fresh: bool) -> Result
     Ok(answer)
 }
 
+/// The tree the sealed oracle is run on: what would land, with the sealed places as the baseline has them.
+pub fn exam_of(store: &Store, baseline_tree: &str, land: &str, touched: &Touched) -> Result<String> {
+    let apart: Vec<String> = touched.sealed.iter().chain(&touched.added).cloned().collect();
+    with_files(store, land, baseline_tree, &apart, &Default::default())
+}
+
+/// The trees the oracle is run on for a claim, each with whether the sealed
+/// files in it are the change's own: what `verify` runs here, and what another
+/// system must be asked about.
+pub fn asked_of(
+    store: &Store,
+    baseline: &Baseline,
+    config: &Config,
+    claim: &Claim,
+) -> Result<Vec<(String, bool)>> {
+    let (intent, intent_by) = match &claim.intent {
+        Some(intent) => {
+            let (intent, by) = author::intent(store, intent)?;
+            (Some(intent), by)
+        }
+        None => (None, None),
+    };
+    let by_owner = intent_by.as_ref().is_some_and(|by| config.trust.owners.contains(by));
+    let tree = store.snapshot(&claim.snapshot)?.tree;
+    let base_tree = store.snapshot(&claim.base)?.tree;
+    let merged = match landing(store, &baseline.tree, &base_tree, &tree)? {
+        Ok(merged) => merged,
+        Err(paths) => bail!("the baseline moved, and these no longer merge: {}", paths.join(", ")),
+    };
+    let none = Default::default();
+    let accept = match &intent {
+        Some(intent) if by_owner => &intent.accept,
+        _ => &none,
+    };
+    let land = with_files(store, &merged, &baseline.tree, &[], accept)?;
+    if land == baseline.tree {
+        bail!("nothing differs from the baseline any more");
+    }
+    let touched = scope::touched(&store.git, config, intent.as_ref(), by_owner, &baseline.tree, &land)?;
+    let exam = exam_of(store, &baseline.tree, &land, &touched)?;
+    Ok(if exam == land { vec![(exam, false)] } else { vec![(exam, false), (land, true)] })
+}
+
+/// Adds the systems an intent asks for to those the baseline asks for.
+pub fn require(session: &mut Session, intent: Option<&object::Intent>) {
+    for os in intent.into_iter().flat_map(|intent| &intent.platforms) {
+        if !session.required.contains(os) {
+            session.required.push(os.clone());
+        }
+    }
+}
+
 pub fn finish(
     store: &Store,
     mut session: Session,
@@ -827,6 +1023,15 @@ pub fn finish(
     together: &[String],
 ) -> Result<Answer> {
     session.done();
+    // One line for each system: this one first, if anything was run here.
+    let mut platforms = std::mem::take(&mut session.platforms);
+    if !platforms.iter().any(|line| line.os == crate::sys::os()) {
+        platforms.splice(0..0, here(&session));
+    }
+    for line in &mut platforms {
+        line.required = session.required.contains(&line.os);
+        line.status = status_on(&session.rulings, &line.os);
+    }
     let decision = decide(&session.rulings);
     match decision {
         Decision::Allow if together.is_empty() => session.next.push(format!("temsel merge {}", short(claim))),
@@ -834,9 +1039,17 @@ pub fn finish(
             "temsel merge {}",
             together.iter().map(|id| short(id)).collect::<Vec<_>>().join(" ")
         )),
-        Decision::Review => session
-            .next
-            .push("a person must look: an owner runs `temsel approve`, then `temsel merge`".to_string()),
+        Decision::Review => {
+            // Where the only doubt is a system nobody ran it on, the way on is to run it there.
+            let only_unasked =
+                session.rulings.iter().all(|r| r.status != Status::Unknown || r.code == "not-run");
+            session.next.push(if only_unasked {
+                "or an owner lets it in without those systems: `temsel approve`, then `temsel merge`"
+                    .to_string()
+            } else {
+                "a person must look: an owner runs `temsel approve`, then `temsel merge`".to_string()
+            })
+        }
         Decision::Block => {}
     }
     let verdict = Verdict {
@@ -846,6 +1059,7 @@ pub fn finish(
         decision,
         radius,
         rulings: std::mem::take(&mut session.rulings),
+        platforms,
         together: together.to_vec(),
         next: std::mem::take(&mut session.next),
         at: object::now(),
@@ -882,6 +1096,25 @@ pub fn text_of(verdict: &Verdict, id: &str) -> String {
             verdict.together.iter().map(|id| short(id)).collect::<Vec<_>>().join(" ")
         ));
     }
+    // Where there is one system and nobody asked for it by name, the lines below say it all.
+    let several = verdict.platforms.len() > 1 || verdict.platforms.iter().any(|line| line.required);
+    if several {
+        for line in &verdict.platforms {
+            let mark = match (line.ran, line.status) {
+                (false, _) => "not run",
+                (_, Status::Holds) => "holds  ",
+                (_, Status::Refuted) => "REFUTED",
+                (_, Status::Unknown) => "unknown",
+            };
+            let how = match (line.ran, line.watched) {
+                (false, _) => "no evidence from there",
+                (_, true) => "watched",
+                (_, false) => "not watched: weaker evidence",
+            };
+            let asked = if line.required { "" } else { ", not asked for" };
+            text.push_str(&format!("  {:<8} {mark}  {how}{asked}\n", line.os));
+        }
+    }
     for ruling in &verdict.rulings {
         let mark = match ruling.status {
             Status::Holds => "holds  ",
@@ -889,6 +1122,9 @@ pub fn text_of(verdict: &Verdict, id: &str) -> String {
             Status::Unknown => "unknown",
         };
         text.push_str(&format!("  {mark} {}", ruling.property));
+        if several && !ruling.platform.is_empty() {
+            text.push_str(&format!(" on {}", ruling.platform));
+        }
         if !ruling.code.is_empty() {
             text.push_str(&format!(" [{}]", ruling.code));
         }
@@ -985,6 +1221,10 @@ pub fn claims(store: &Store, all: bool) -> Result<Answer> {
                         Decision::Block => ("blocked", found.next.first().cloned().unwrap_or_default()),
                         Decision::Review if approved(store, &verdict_id, &author, &config).is_some() => {
                             ("approved", format!("temsel merge {with}"))
+                        }
+                        // A system that nobody ran the oracle on yet: that comes before a person.
+                        Decision::Review if found.rulings.iter().any(|r| r.code == "not-run") => {
+                            ("review", found.next.first().cloned().unwrap_or_default())
                         }
                         Decision::Review => (
                             "review",
@@ -1096,6 +1336,10 @@ pub fn establish(
         base_fork: None,
         now: Vec::new(),
         was: Vec::new(),
+        on: String::new(),
+        required: Vec::new(),
+        author: String::new(),
+        platforms: Vec::new(),
     };
     let found = if fork::has_warm(store, &tree) || !session.examiner.carries() {
         // Where forks cannot keep what was built, the warm directory holds the tree's files and nothing else.

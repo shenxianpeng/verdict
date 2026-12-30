@@ -19,6 +19,7 @@ pub struct IntentArgs {
     pub accept: Vec<PathBuf>,
     pub touch: Vec<String>,
     pub may_change: Vec<String>,
+    pub platforms: Vec<String>,
 }
 
 /// Seals an intent against the baseline as it is now.
@@ -26,6 +27,9 @@ pub fn seal(store: &Store, dir: &Path, args: IntentArgs, signer: &Identity) -> R
     let baseline = Baseline::read(store)?;
     let config = baseline.config(&store.git)?;
     crate::config::Globs::new(&args.touch)?;
+    for os in &args.platforms {
+        crate::config::known_system(os)?;
+    }
     for name in &args.may_change {
         if !config.contracts.iter().any(|c| &c.name == name) {
             bail!("there is no contract named {name}");
@@ -50,6 +54,7 @@ pub fn seal(store: &Store, dir: &Path, args: IntentArgs, signer: &Identity) -> R
         accept,
         touch: args.touch,
         may_change: args.may_change,
+        platforms: args.platforms,
         at: object::now(),
     };
     let id = store.put(&signer.sign(Object::new(Body::Intent(intent.clone()))))?;
