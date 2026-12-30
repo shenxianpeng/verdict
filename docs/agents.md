@@ -10,6 +10,24 @@ verifier runs them as the baseline has them.
 Every command prints one JSON object when its output is not a terminal.
 Errors are `{"error": "…"}` with exit code 2.
 
+## Before you claim anything
+
+In any repository, also one that has no `temsel.toml`:
+
+```console
+$ temsel
+```
+gives `{"decision": "ALLOW" | "REVIEW" | "BLOCK" | null, "reasons": [{"code": "…", "text": "…"}], "checks": [{"broke": […], "weakened": […], "gone": […], …}], "unread": […]}`
+with exit code 0 (fine), 1 (your change breaks a test), 4 (a person should
+look) or 3 (Temsel could not tell how tests are run: `temsel --run 'COMMAND'`).
+It compares your working tree with where your branch left the main branch.
+`broke` are tests you broke; each has `file`, `line`, `message` and `repro`.
+`weakened` are tests you changed, deleted or skipped that, as they were, fail
+on your code: either take the change to the test back, or say plainly why the
+new expectation is right. `unread` are changed files of code that no test
+opened. This is your own look and nobody else's verdict. Every key:
+[first-run.md](first-run.md).
+
 ## The loop
 
 ```console

@@ -2,7 +2,7 @@
 //! limit that also ends what it started, and all it printed in one piece.
 
 use crate::config;
-use crate::watch::{Watch, Wish};
+use crate::watch::{Over, Watch, Wish};
 use anyhow::{Context, Result};
 use std::io::Read;
 use std::path::Path;
@@ -48,7 +48,22 @@ pub fn run(
     timeout: Duration,
     env: &config::Env,
 ) -> Result<Ran> {
-    run_with(dir, at, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[], false)
+    run_with(dir, at, None, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[], false)
+}
+
+/// As `run`, with files laid over the directory for this command only, and,
+/// if asked, with every path noted that the command opens or asks about.
+/// An error where nothing can be laid over a directory.
+pub fn run_over(
+    dir: &Path,
+    over: Option<&Over>,
+    command: &str,
+    timeout: Duration,
+    env: &config::Env,
+    reading: bool,
+) -> Result<Ran> {
+    let watching = std::env::var_os("TEMSEL_UNWATCHED").is_none();
+    run_with(dir, None, over, command, timeout, env, watching, &[], reading && watching)
 }
 
 /// As `run`, and every path the command asks the system about is noted: what
@@ -63,7 +78,7 @@ pub fn run_reading(
     if std::env::var_os("TEMSEL_UNWATCHED").is_some() {
         return Ok(None);
     }
-    let ran = run_with(dir, at, command, timeout, env, true, &[], true)?;
+    let ran = run_with(dir, at, None, command, timeout, env, true, &[], true)?;
     Ok(ran.watched.then_some(ran))
 }
 
@@ -78,13 +93,14 @@ pub fn run_trusted(
 ) -> Result<Ran> {
     let mut open = env.clone();
     open.network = true;
-    run_with(dir, None, command, timeout, &open, false, more, false)
+    run_with(dir, None, None, command, timeout, &open, false, more, false)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_with(
     dir: &Path,
     at: Option<&Path>,
+    over: Option<&Over>,
     command: &str,
     timeout: Duration,
     env: &config::Env,
@@ -124,11 +140,17 @@ fn run_with(
         opens: env.watch_files,
         reads: reading,
         network: env.network,
+        dir: Some(dir),
         at: at.map(|at| (dir, at)),
+        over,
         secret_files: &env.secret_files,
         temsel_home: &home,
     };
     let mut watch = Watch::prepare(&mut process, &wish);
+    if over.is_some() && watch.is_none() {
+        // Never run it on the directory as it is: that would answer another question.
+        anyhow::bail!("nothing can be laid over a directory here");
+    }
     let start = Instant::now();
     let spawned = process.spawn();
     if let Some(watch) = &mut watch {
@@ -137,7 +159,9 @@ fn run_with(
     let mut child = match spawned {
         Ok(child) => child,
         // Where the command cannot be watched it runs unwatched, and the evidence says so.
-        Err(_) if watch.is_some() => return run_with(dir, at, command, timeout, env, false, more, false),
+        Err(_) if watch.is_some() && watching => {
+            return run_with(dir, at, over, command, timeout, env, false, more, false);
+        }
         Err(error) => return Err(error).with_context(|| format!("starting {command:?}")),
     };
     let mut pipe = child.stdout.take().unwrap();

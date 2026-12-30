@@ -5,8 +5,10 @@
 
 mod assertion;
 mod author;
+mod bare;
 mod behaviour;
 mod config;
+mod detect;
 mod drift;
 mod exam;
 mod falsify;
@@ -23,6 +25,7 @@ mod snapshot;
 mod store;
 mod train;
 mod verify;
+mod view;
 mod watch;
 
 use anyhow::{Result, bail};
@@ -40,6 +43,10 @@ use store::Store;
     name = "temsel",
     version,
     about = "Continuous verification for coding agents",
+    long_about = "Continuous verification for coding agents.\n\n\
+        With nothing after it, in any git repository: finds how the tests are run, runs them with \
+        and without your change, and says what the change broke, which tests it took away or \
+        weakened, and which changed files no test opened. No file to write, no key.",
     max_term_width = 100
 )]
 struct Cli {
@@ -52,8 +59,17 @@ struct Cli {
     /// Work in this directory instead of the current one.
     #[arg(short = 'C', global = true, value_name = "DIR")]
     dir: Option<PathBuf>,
+    /// Compare with this commit, branch or tag, in place of where the change left the main branch
+    #[arg(long, value_name = "REV")]
+    base: Option<String>,
+    /// The command that runs the tests, in place of the one Temsel finds
+    #[arg(long, value_name = "COMMAND")]
+    run: Option<String>,
+    /// Run everything again, also where the answer is known
+    #[arg(long)]
+    fresh: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -233,7 +249,23 @@ fn main() {
     // By its whole path: a fork that is mounted again lies over the directory this was started in.
     let dir = cli.dir.clone().unwrap_or_else(|| PathBuf::from("."));
     let dir = std::env::current_dir().map(|here| here.join(&dir)).unwrap_or(dir);
-    match run(cli.command, &dir) {
+    let done = match cli.command {
+        Some(_) if cli.base.is_some() || cli.run.is_some() || cli.fresh => {
+            Err(anyhow::anyhow!("--base, --run and --fresh go with `temsel` alone, not with a command"))
+        }
+        Some(command) => run(command, &dir),
+        None => {
+            // What is running is said while it runs, to a person who is watching.
+            let telling = !as_json && std::io::stderr().is_terminal();
+            let say = move |line: &str| {
+                if telling {
+                    eprintln!("{line}");
+                }
+            };
+            bare::bare(&dir, bare::Args { base: cli.base, run: cli.run, fresh: cli.fresh }, &say)
+        }
+    };
+    match done {
         Ok(answer) => {
             if as_json {
                 println!("{}", answer.json);

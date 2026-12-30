@@ -68,7 +68,7 @@ pub struct Chosen {
 }
 
 /// The directories of a set of files; the top is `.`.
-fn directories<'a>(files: impl Iterator<Item = &'a str>) -> HashSet<String> {
+pub fn directories<'a>(files: impl Iterator<Item = &'a str>) -> HashSet<String> {
     let mut all = HashSet::from([".".to_string()]);
     for file in files {
         let mut path = file;
@@ -163,21 +163,21 @@ fn quote(text: &str) -> String {
     }
 }
 
-fn fill(some: &str, parts: &[&str]) -> String {
+pub fn fill(some: &str, parts: &[&str]) -> String {
     some.replace("{}", &parts.iter().map(|part| quote(part)).collect::<Vec<_>>().join(" "))
 }
 
 /// A path as a command saw it, as a path of the tree, if it is inside.
 /// `roots`: where the tree was shown to the command, and where it really is.
-struct Inside<'a> {
-    shown: Option<&'a str>,
-    real: &'a str,
+pub struct Inside<'a> {
+    pub shown: Option<&'a str>,
+    pub real: &'a str,
     /// Directories, by what they really are once links are followed.
-    known: HashMap<String, String>,
+    pub known: HashMap<String, String>,
 }
 
 impl Inside<'_> {
-    fn path(&mut self, raw: &str) -> Option<String> {
+    pub fn path(&mut self, raw: &str) -> Option<String> {
         let mut pieces: Vec<&str> = Vec::new();
         for piece in raw.split('/') {
             match piece {
@@ -313,7 +313,7 @@ fn record_part(
 }
 
 /// The paths of these that git leaves out of a tree: what a build wrote, caches.
-fn ignored(dir: &Path, paths: &[&String]) -> HashSet<String> {
+pub fn ignored(dir: &Path, paths: &[&String]) -> HashSet<String> {
     let mut command = Git::at(dir).command();
     command.args(["check-ignore", "-z", "--stdin"]);
     command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
