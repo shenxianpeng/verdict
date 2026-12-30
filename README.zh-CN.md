@@ -77,6 +77,9 @@ test: FAIL (438 ms, 6 tests)
     again: python3 -m pytest -q tests/test_discount.py::test_ten_percent_from_a_hundred
 ```
 
+两次修改之间，`temsel quick` 只跑这次改动碰得到的测试（依据是每个测试文件实际读过哪些文件），
+几秒内用同样的格式回答。它只是给作者的提示，永远不算证据：[docs/quick.md](docs/quick.md)。
+
 **4. 它声明自己做完了，由别人来判。** 验证者自己把封存的考卷重跑一遍。
 
 ```console

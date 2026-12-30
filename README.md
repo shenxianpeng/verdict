@@ -85,6 +85,11 @@ test: FAIL (438 ms, 6 tests)
     again: python3 -m pytest -q tests/test_discount.py::test_ten_percent_from_a_hundred
 ```
 
+Between two edits, `temsel quick` runs only the tests that the change can
+reach, chosen by which files each file of tests really read, and answers in
+the same form in seconds. That is a hint for the author and never evidence:
+[docs/quick.md](docs/quick.md).
+
 **4. It claims to be done, and someone else rules on that.** The verifier runs
 the sealed oracle again itself.
 

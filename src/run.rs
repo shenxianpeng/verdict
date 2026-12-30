@@ -23,6 +23,9 @@ pub struct Ran {
     pub hidden: bool,
     pub egress: Vec<String>,
     pub secrets: Vec<String>,
+    /// Every path it opened, and every path it only asked about, when that was to be noted.
+    pub reads: Vec<String>,
+    pub looks: Vec<String>,
 }
 
 impl Ran {
@@ -45,7 +48,23 @@ pub fn run(
     timeout: Duration,
     env: &config::Env,
 ) -> Result<Ran> {
-    run_with(dir, at, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[])
+    run_with(dir, at, command, timeout, env, std::env::var_os("TEMSEL_UNWATCHED").is_none(), &[], false)
+}
+
+/// As `run`, and every path the command asks the system about is noted: what
+/// its result depends on. `None` where that cannot be done.
+pub fn run_reading(
+    dir: &Path,
+    at: Option<&Path>,
+    command: &str,
+    timeout: Duration,
+    env: &config::Env,
+) -> Result<Option<Ran>> {
+    if std::env::var_os("TEMSEL_UNWATCHED").is_some() {
+        return Ok(None);
+    }
+    let ran = run_with(dir, at, command, timeout, env, true, &[], true)?;
+    Ok(ran.watched.then_some(ran))
 }
 
 /// For a tool that the owners chose, not for code of a change: it is not
@@ -59,9 +78,10 @@ pub fn run_trusted(
 ) -> Result<Ran> {
     let mut open = env.clone();
     open.network = true;
-    run_with(dir, None, command, timeout, &open, false, more)
+    run_with(dir, None, command, timeout, &open, false, more, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_with(
     dir: &Path,
     at: Option<&Path>,
@@ -70,6 +90,7 @@ fn run_with(
     env: &config::Env,
     watching: bool,
     more: &[(String, String)],
+    reading: bool,
 ) -> Result<Ran> {
     let mut process = Command::new("sh");
     process.arg("-c").arg(format!("exec 2>&1\n{command}")).current_dir(dir);
@@ -101,6 +122,7 @@ fn run_with(
     let wish = Wish {
         watch: watching,
         opens: env.watch_files,
+        reads: reading,
         network: env.network,
         at: at.map(|at| (dir, at)),
         secret_files: &env.secret_files,
@@ -115,7 +137,7 @@ fn run_with(
     let mut child = match spawned {
         Ok(child) => child,
         // Where the command cannot be watched it runs unwatched, and the evidence says so.
-        Err(_) if watch.is_some() => return run_with(dir, at, command, timeout, env, false, more),
+        Err(_) if watch.is_some() => return run_with(dir, at, command, timeout, env, false, more, false),
         Err(error) => return Err(error).with_context(|| format!("starting {command:?}")),
     };
     let mut pipe = child.stdout.take().unwrap();
@@ -170,5 +192,7 @@ fn run_with(
         hidden: seen.hidden,
         egress: seen.egress,
         secrets,
+        reads: seen.reads,
+        looks: seen.looks,
     })
 }

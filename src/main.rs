@@ -3,6 +3,7 @@
 //! A change is not "checks passed". It is a set of claims about a snapshot,
 //! each with evidence, ruled on by someone other than the author.
 
+mod assertion;
 mod author;
 mod behaviour;
 mod config;
@@ -15,6 +16,7 @@ mod identity;
 mod merge;
 mod object;
 mod parse;
+mod quick;
 mod run;
 mod scope;
 mod snapshot;
@@ -122,6 +124,14 @@ enum Command {
         /// Run them even where the answer is known
         #[arg(long)]
         fresh: bool,
+    },
+    /// Ask only what the change can reach, in seconds; help for the author, never a verdict
+    Quick {
+        /// Only these checks
+        names: Vec<String>,
+        /// Run nothing of the change: only note, for the baseline, what each part of a check reads
+        #[arg(long)]
+        record: bool,
     },
     /// Claim that the working tree satisfies its intent
     Propose {
@@ -312,6 +322,7 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
             Ok(Answer::new(value, text))
         }
         Command::Check { names, fresh } => author::check(&Store::open(dir)?, dir, &names, fresh),
+        Command::Quick { names, record } => quick::quick(&Store::open(dir)?, dir, &names, record),
         Command::Propose { note } => verify::propose(&Store::open(dir)?, dir, &note),
         Command::Verify { claims, key, fresh } if claims.len() == 1 => {
             verify::verify(&Store::open(dir)?, &claims[0], key.as_deref(), fresh)

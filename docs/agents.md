@@ -61,6 +61,18 @@ $ temsel check            # in the fork, as often as you like
 `temsel check NAME` runs one check. `--fresh` runs again what is already known.
 
 ```console
+$ temsel quick            # after each change, where the oracle has checks with parts
+```
+runs only the tests your change can reach and answers in seconds, in a form of
+its own: each failure with `assertion`, the two values (`expected` and
+`actual`, or `left` and `right`), `repro`, `on_baseline`, and `reads`, the
+files of your change that the failing test read. `status` is `pass`, `fail`,
+`nothing` (no test reads what you changed; see `unread`) or `baseline-broken`.
+Use it between edits. It is not the oracle: a `quick` that passes proves
+nothing, so run `temsel check` before you propose. All of it:
+[quick.md](quick.md).
+
+```console
 $ temsel propose -m "What the change does, in one line"
 ```
 gives `{"claim": "…"}`. That is all you can do for your change. Hand the claim
