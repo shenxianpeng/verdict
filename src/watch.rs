@@ -533,7 +533,7 @@ mod linux {
     /// Notes each held call and lets it go on, until nothing that could call is
     /// left. A build opens files from many processes at once, so several threads answer.
     fn serve(listener: c_int, home: &str, more: &Globs, reads: bool) -> Seen {
-        let began = std::time::SystemTime::now();
+        let began = file_time();
         let found = std::sync::Mutex::new((BTreeSet::new(), BTreeSet::new()));
         let read = std::sync::Mutex::new((HashSet::new(), HashSet::new()));
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
@@ -695,6 +695,18 @@ mod linux {
         let bytes = read(pid, at, 4096)?;
         let end = bytes.iter().position(|b| *b == 0)?;
         String::from_utf8(bytes[..end].to_vec()).ok()
+    }
+
+    /// The time a file would get that is written now. The kernel stamps files
+    /// with a clock that only moves at each tick, some milliseconds behind the
+    /// exact one: held against the exact time, a file made just after the run
+    /// began looked older than the run.
+    fn file_time() -> std::time::SystemTime {
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut now) } != 0 {
+            return std::time::SystemTime::now();
+        }
+        std::time::UNIX_EPOCH + std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
     }
 
     /// A path as the caller means it, whatever it is.
