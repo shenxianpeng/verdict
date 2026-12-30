@@ -228,7 +228,8 @@ remembered as a pass.
 - There is no service yet. Everything is local to one repository clone; a
   team shares verdicts by sharing that machine.
 
-More: [docs/limits.md](docs/limits.md). The design and its reasons:
+More: [docs/limits.md](docs/limits.md). On a Mac or on Windows, in a container:
+[docs/sandbox.md](docs/sandbox.md). The design and its reasons:
 [docs/design.md](docs/design.md). The objects as JSON:
 [docs/objects.md](docs/objects.md).
 
