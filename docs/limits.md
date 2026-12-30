@@ -127,6 +127,15 @@ There is no queue that does this by itself. Something has to call
 `temsel verify` and `temsel merge`: a person, a script, or the agent
 framework that started the agents.
 
+## The inner loop
+
+`temsel quick` leaves out every test whose file read nothing that changed. A
+test that depends on something it never asked the system about (another test
+having run first, the size of a file it does not open, the time) can be left
+out wrongly. So it is a hint and never evidence; only Linux can do it; and it
+saves nothing where every test reads everything. In full:
+[quick.md](quick.md).
+
 ## Not there yet
 
 - A service: remote submit, a shared store, verdicts on pull requests.

@@ -28,6 +28,8 @@ timeout = 600                      # seconds
 inputs = ["src/**", "tests/**"]    # what it reads; empty means the whole tree
 one = "python3 -m pytest -q {}"    # how to run one test alone, to see a failure again
 on = []                            # the systems it is run on; empty means every one
+parts = ["tests/**/test_*.py"]     # for `temsel quick`: files of tests that can each run alone,
+some = "python3 -m pytest -q -rA {}"  # and how to run only some of them; see quick.md
 
 # An interface that must stay as it is: the output of a command, or a file.
 [[contract]]

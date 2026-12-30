@@ -19,6 +19,12 @@ pub struct Seen {
     pub hidden: bool,
     pub egress: Vec<String>,
     pub secrets: Vec<String>,
+    /// Every path the command opened, ran or read as a link, whether it was
+    /// there or not: whole paths, as the command saw them. Only filled when
+    /// that was wished for.
+    pub reads: Vec<String>,
+    /// And every path it only asked about: whether it is there, how large, how old.
+    pub looks: Vec<String>,
 }
 
 /// Whether a path is a secret, and under which name to note it. `home` has no
@@ -88,6 +94,8 @@ pub struct Wish<'a> {
     pub watch: bool,
     /// And look at every file it opens, for secrets. That costs time where many small programs run.
     pub opens: bool,
+    /// Note every path it asks the system about, to know what its result depends on.
+    pub reads: bool,
     /// Leave it the network.
     pub network: bool,
     /// Show the directory it runs in at this path, the same for every fork.
@@ -127,7 +135,7 @@ mod linux {
     use super::{Seen, secret};
     use crate::config::Globs;
     use libc::{c_int, c_long, c_void};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashSet};
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::os::unix::process::CommandExt;
     use std::path::Path;
@@ -144,6 +152,21 @@ mod linux {
     #[cfg(target_arch = "aarch64")]
     const OPENS: &[c_long] = &[libc::SYS_openat, libc::SYS_openat2];
     const SENDS: &[c_long] = &[libc::SYS_connect, libc::SYS_sendto, libc::SYS_sendmsg, libc::SYS_sendmmsg];
+    /// Calls that take what is at a path without opening it: a program to run, a link.
+    /// The path is the first argument …
+    #[cfg(target_arch = "x86_64")]
+    const TAKES: &[c_long] = &[libc::SYS_readlink, libc::SYS_execve];
+    #[cfg(target_arch = "aarch64")]
+    const TAKES: &[c_long] = &[libc::SYS_execve];
+    /// … or the second, after the directory it starts from.
+    const TAKES_AT: &[c_long] = &[libc::SYS_readlinkat, libc::SYS_execveat];
+    /// Calls that only ask about a path: whether it is there, how large, how old.
+    #[cfg(target_arch = "x86_64")]
+    const LOOKS: &[c_long] = &[libc::SYS_stat, libc::SYS_lstat, libc::SYS_access];
+    #[cfg(target_arch = "aarch64")]
+    const LOOKS: &[c_long] = &[];
+    const LOOKS_AT: &[c_long] =
+        &[libc::SYS_newfstatat, libc::SYS_statx, libc::SYS_faccessat, libc::SYS_faccessat2];
 
     const NOTIF_RECV: libc::c_ulong = 0xc050_2100;
     const NOTIF_SEND: libc::c_ulong = 0xc018_2101;
@@ -226,11 +249,11 @@ mod linux {
             let hide: Vec<(std::ffi::CString, bool)> =
                 if wish.at.is_some() { hidden_places(wish) } else { Vec::new() };
             let hidden = wish.at.is_some();
-            let opens = wish.opens;
+            let (opens, reads) = (wish.opens || wish.reads, wish.reads);
             let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
             let maps = [format!("{uid} {uid} 1\n"), format!("{gid} {gid} 1\n")];
             let (told, go) = if watch { (pipe()?, pipe()?) } else { ([-1, -1], [-1, -1]) };
-            let mut program = filter(wish.opens);
+            let mut program = filter(opens, reads);
             let (told_write, go_read) = (told[1], go[0]);
             // Between fork and exec: only system calls, and nothing that allocates.
             unsafe {
@@ -306,7 +329,7 @@ mod linux {
                 if listener < 0 {
                     return Seen::default();
                 }
-                let mut seen = serve(listener, &home, &more);
+                let mut seen = serve(listener, &home, &more, reads);
                 unsafe { libc::close(listener) };
                 seen.opens = opens;
                 seen.hidden = hidden;
@@ -400,7 +423,7 @@ mod linux {
         }
     }
 
-    fn filter(opens: bool) -> Vec<libc::sock_filter> {
+    fn filter(opens: bool, reads: bool) -> Vec<libc::sock_filter> {
         use libc::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, sock_filter};
         let op = |code: u32, jt, jf, k| sock_filter { code: code as u16, jt, jf, k };
         let equal = |k, jt, jf| op(BPF_JMP | BPF_JEQ | BPF_K, jt, jf, k);
@@ -415,7 +438,8 @@ mod linux {
         ];
         // And so could one that hands its calls to the kernel in a ring.
         program.extend([equal(libc::SYS_io_uring_setup as u32, 0, 1), answer(refuse)]);
-        for call in OPENS.iter().filter(|_| opens).chain(SENDS) {
+        let looks = LOOKS.iter().chain(LOOKS_AT).chain(TAKES).chain(TAKES_AT).filter(|_| reads);
+        for call in OPENS.iter().filter(|_| opens).chain(looks).chain(SENDS) {
             program.extend([equal(*call as u32, 0, 1), answer(libc::SECCOMP_RET_USER_NOTIF)]);
         }
         program.push(answer(libc::SECCOMP_RET_ALLOW));
@@ -508,22 +532,26 @@ mod linux {
 
     /// Notes each held call and lets it go on, until nothing that could call is
     /// left. A build opens files from many processes at once, so several threads answer.
-    fn serve(listener: c_int, home: &str, more: &Globs) -> Seen {
-        let began = std::time::SystemTime::now();
+    fn serve(listener: c_int, home: &str, more: &Globs, reads: bool) -> Seen {
+        let began = file_time();
         let found = std::sync::Mutex::new((BTreeSet::new(), BTreeSet::new()));
+        let read = std::sync::Mutex::new((HashSet::new(), HashSet::new()));
         let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
         std::thread::scope(|scope| {
             for _ in 0..threads {
-                scope.spawn(|| answer_calls(listener, home, more, began, &found));
+                scope.spawn(|| answer_calls(listener, home, more, began, &found, reads.then_some(&read)));
             }
         });
         let (egress, secrets) = found.into_inner().unwrap_or_default();
+        let read = read.into_inner().unwrap_or_default();
         Seen {
             watched: true,
             opens: false,
             hidden: false,
             egress: egress.into_iter().collect(),
             secrets: secrets.into_iter().collect(),
+            reads: read.0.into_iter().collect(),
+            looks: read.1.into_iter().collect(),
         }
     }
 
@@ -533,6 +561,7 @@ mod linux {
         more: &Globs,
         began: std::time::SystemTime,
         found: &std::sync::Mutex<(BTreeSet<String>, BTreeSet<String>)>,
+        noted: Option<&std::sync::Mutex<(HashSet<String>, HashSet<String>)>>,
     ) {
         loop {
             let mut poll = libc::pollfd { fd: listener, events: libc::POLLIN, revents: 0 };
@@ -553,13 +582,34 @@ mod linux {
             let args = notification.args;
             let pid = notification.pid as i32;
             let call = notification.nr as c_long;
-            if OPENS.contains(&call) {
+            let looks = LOOKS.contains(&call) || LOOKS_AT.contains(&call);
+            if looks || TAKES.contains(&call) || TAKES_AT.contains(&call) {
+                let (directory, at) = if LOOKS_AT.contains(&call) || TAKES_AT.contains(&call) {
+                    (args[0] as i32, args[1])
+                } else {
+                    (libc::AT_FDCWD, args[0])
+                };
+                // An empty path asks about the directory itself, which was opened before.
+                if let Some(path) = read_path(pid, at).filter(|path| !path.is_empty()) {
+                    if let (Some(noted), Some(whole)) = (noted, path_from(pid, directory, &path)) {
+                        let mut noted = noted.lock().unwrap();
+                        if looks {
+                            noted.1.insert(whole)
+                        } else {
+                            noted.0.insert(whole)
+                        };
+                    }
+                }
+            } else if OPENS.contains(&call) {
                 let (directory, at) = if call == libc::SYS_openat || call == libc::SYS_openat2 {
                     (args[0] as i32, args[1])
                 } else {
                     (libc::AT_FDCWD, args[0])
                 };
                 if let Some(path) = read_path(pid, at) {
+                    if let (Some(noted), Some(whole)) = (noted, path_from(pid, directory, &path)) {
+                        noted.lock().unwrap().0.insert(whole);
+                    }
                     // As the caller sees the file system, which may show its directory at another path.
                     let old = |path: &str| {
                         std::fs::metadata(format!("/proc/{pid}/root{path}"))
@@ -645,6 +695,32 @@ mod linux {
         let bytes = read(pid, at, 4096)?;
         let end = bytes.iter().position(|b| *b == 0)?;
         String::from_utf8(bytes[..end].to_vec()).ok()
+    }
+
+    /// The time a file would get that is written now. The kernel stamps files
+    /// with a clock that only moves at each tick, some milliseconds behind the
+    /// exact one: held against the exact time, a file made just after the run
+    /// began looked older than the run.
+    fn file_time() -> std::time::SystemTime {
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut now) } != 0 {
+            return std::time::SystemTime::now();
+        }
+        std::time::UNIX_EPOCH + std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+
+    /// A path as the caller means it, whatever it is.
+    fn path_from(pid: i32, directory: i32, path: &str) -> Option<String> {
+        if path.starts_with('/') {
+            return Some(path.to_string());
+        }
+        let from = if directory == libc::AT_FDCWD {
+            format!("/proc/{pid}/cwd")
+        } else {
+            format!("/proc/{pid}/fd/{directory}")
+        };
+        let base = std::fs::read_link(from).ok()?;
+        Some(format!("{}/{}", base.to_string_lossy().trim_end_matches('/'), path))
     }
 
     /// A path as the caller means it: from its directory, or the one it names, when it does not start at the root.

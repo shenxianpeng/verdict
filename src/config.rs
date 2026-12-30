@@ -75,6 +75,14 @@ pub struct Check {
     /// The systems it is run on. Empty: every one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<String>,
+    /// For the inner loop, `temsel quick`: the files of tests that can each be
+    /// run without the others, by pattern, …
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+    /// … and how to run only some of them, with `{}` for their paths. It must
+    /// do everything `run` does before the tests start, a build too.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub some: String,
 }
 
 impl Check {
@@ -353,6 +361,15 @@ impl Config {
                 bail!("{FILE}: two {kind}s are named {name}");
             }
         }
+        for check in &config.checks {
+            if check.parts.is_empty() != check.some.is_empty() {
+                bail!("{FILE}: check {} needs both `parts` and `some`, or neither", check.name);
+            }
+            if !check.some.is_empty() && !check.some.contains("{}") {
+                bail!("{FILE}: `some` of check {} needs `{{}}` where the files go", check.name);
+            }
+            Globs::new(&check.parts)?;
+        }
         for contract in &config.contracts {
             if contract.run.is_empty() == contract.file.is_empty() {
                 bail!("{FILE}: contract {} needs either `run` or `file`", contract.name);
@@ -448,6 +465,10 @@ mod tests {
         );
         assert!(Config::parse("[[contract]]\nname = \"a\"\n").is_err());
         assert!(Config::parse("[oracle]\nseeled = []\n").is_err());
+        let check = "[[check]]\nname = \"a\"\nrun = \"true\"\n";
+        assert!(Config::parse(&format!("{check}parts = [\"t/*.py\"]\n")).is_err());
+        assert!(Config::parse(&format!("{check}parts = [\"t/*.py\"]\nsome = \"run\"\n")).is_err());
+        assert!(Config::parse(&format!("{check}parts = [\"t/*.py\"]\nsome = \"run {{}}\"\n")).is_ok());
     }
 
     #[test]

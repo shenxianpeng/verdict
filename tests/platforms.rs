@@ -337,3 +337,21 @@ fn claims_judged_as_one_are_asked_about_as_one() {
     assert_eq!(verdict["platforms"].as_array().unwrap().len(), 3, "{verdict}");
     world.repo.ok(&["merge", &a, &b]);
 }
+
+#[test]
+fn the_author_is_not_asked_what_only_another_system_can_answer() {
+    let other = others()[0];
+    let oracle =
+        format!("{CALC_ORACLE}\n[[check]]\nname = \"there\"\nrun = \"exit 1\"\non = [\"{other}\"]\n");
+    let repo = Repo::oracle(&CALC, &oracle);
+    let fork = repo.fork("a");
+    write(&fork, "lib.sh", GOOD);
+    let out = repo.temsel_in(&fork, &["check"]);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    assert_eq!(out.json["elsewhere"], serde_json::json!(["there"]));
+    assert_eq!(out.json["checks"].as_array().unwrap().len(), 1);
+    // Where it is for, it is asked, and says what it says.
+    let out = repo.temsel_with(&fork, &[("TEMSEL_TEST_OS", other)], &["check"]);
+    assert_eq!(out.code, 1, "{}", out.raw);
+    assert_eq!(out.json["checks"].as_array().unwrap().len(), 2);
+}

@@ -66,6 +66,9 @@ run = "sh tests/installer.sh"
 on = ["windows"]
 ```
 
+Where such a check is not for the system at hand, `temsel check` and
+`temsel quick` leave it out and say so (`elsewhere` in the JSON).
+
 The oracle's commands are run by `sh -c` on every system. On Windows that is
 the `sh` that Git for Windows brings: whoever has git there has it, and one
 command line means the same on all three. `temsel doctor` shows which shell
@@ -388,6 +391,9 @@ the command that shows it again there.
 - **Nothing is sent by itself.** Someone, or a CI job, carries the two files.
   A service that does it, and a store that several machines share, are the
   next steps.
+- **The inner loop narrows on Linux only.** `temsel quick` chooses tests by
+  what each one read, which only Linux can note. On macOS and Windows it runs
+  the whole check and says why ([quick.md](quick.md)).
 - **Forks start cold on macOS and Windows.** What the baseline built comes
   along only on Linux, or with `[env] movable = true`.
 - **The system named in evidence is its signer's word.** Nothing proves that
