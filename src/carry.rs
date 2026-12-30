@@ -54,6 +54,7 @@ pub fn pack(store: &Store, dir: &Path, ids: &[String], out: Option<&Path>) -> Re
     let config = baseline.config(&store.git)?;
     let mut claims = Vec::new();
     let mut trees: Vec<String> = Vec::new();
+    let mut as_one = false;
     for id in ids {
         let (id, claim, author) = verify::claim(store, id)?;
         // Claims that were judged as one are asked about as one: the tree with all of them.
@@ -61,6 +62,7 @@ pub fn pack(store: &Store, dir: &Path, ids: &[String], out: Option<&Path>) -> Re
             .ok()
             .filter(|(_, verdict)| !verdict.together.is_empty())
             .map(|(_, verdict)| vec![verdict.tree]);
+        as_one |= together.is_some();
         let asked = match together {
             Some(trees) => trees,
             None => verify::asked_of(store, &baseline, &config, &claim)?
@@ -115,19 +117,22 @@ pub fn pack(store: &Store, dir: &Path, ids: &[String], out: Option<&Path>) -> Re
         None => dir.join(format!("temsel-{}.questions", short(&claims[0]))),
     };
     std::fs::write(&file, &bytes).with_context(|| format!("writing {}", file.display()))?;
-    let elsewhere: Vec<&String> = config.platforms.required.iter().filter(|os| **os != sys::os()).collect();
+    let elsewhere: Vec<&str> =
+        config.platforms.required.iter().filter(|os| **os != sys::os()).map(|os| os.as_str()).collect();
     let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let shorts: Vec<&str> = claims.iter().map(|id| short(id)).collect();
     let mut text =
-        format!("{}: {} trees to run the oracle on, {} bytes", file.display(), trees.len(), bytes.len());
+        format!("{}: {} trees to run the oracle on, {} bytes\n", file.display(), trees.len(), bytes.len());
     text.push_str(&format!(
-        "\nnext, on each other system{}: temsel witness {name}\nthen here: temsel verify {} --with ANSWERS …",
-        if elsewhere.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", elsewhere.iter().map(|os| os.as_str()).collect::<Vec<_>>().join(", "))
-        },
-        claims.iter().map(|id| short(id)).collect::<Vec<_>>().join(" ")
+        "next, on each other system{}: temsel witness {name}\n",
+        if elsewhere.is_empty() { String::new() } else { format!(" ({})", elsewhere.join(", ")) }
     ));
+    // Claims that were judged as one are ruled on as one again; others each for itself.
+    text.push_str(&if as_one || claims.len() == 1 {
+        format!("then here: temsel verify {} --with ANSWERS …", shorts.join(" "))
+    } else {
+        format!("then here, for each of {}: temsel verify CLAIM --with ANSWERS …", shorts.join(", "))
+    });
     Ok(Answer::new(
         json!({"file": file, "claims": claims, "baseline": baseline.tree, "trees": trees, "bytes": bytes.len(), "required": config.platforms.required}),
         text,
