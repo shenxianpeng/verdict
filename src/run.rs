@@ -2,6 +2,7 @@
 //! limit that also ends what it started, and all it printed in one piece.
 
 use crate::config;
+use crate::sys;
 use crate::watch::{Watch, Wish};
 use anyhow::{Context, Result};
 use std::io::Read;
@@ -33,9 +34,6 @@ impl Ran {
         String::from_utf8_lossy(&self.output).to_string()
     }
 }
-
-/// Variables every command gets from whoever runs Temsel.
-const PASSED: [&str; 9] = ["PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER", "SHELL", "TZ"];
 
 /// At most this much output is kept; the rest is dropped from the middle.
 const MOST_OUTPUT: usize = 8 << 20;
@@ -92,12 +90,12 @@ fn run_with(
     more: &[(String, String)],
     reading: bool,
 ) -> Result<Ran> {
-    let mut process = Command::new("sh");
+    let mut process = Command::new(sys::shell());
     process.arg("-c").arg(format!("exec 2>&1\n{command}")).current_dir(dir);
     process.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     process.env_clear();
     let mut secrets = Vec::new();
-    for name in PASSED.iter().map(|n| n.to_string()).chain(env.pass.iter().cloned()) {
+    for name in sys::passed().iter().map(|n| n.to_string()).chain(env.pass.iter().cloned()) {
         if let Some(value) = std::env::var_os(&name) {
             process.env(name, value);
         }
@@ -113,11 +111,7 @@ fn run_with(
     }
     // Tools print for programs, not for a terminal.
     process.env("CI", "true").env("NO_COLOR", "1").env("CARGO_TERM_COLOR", "never").env("TEMSEL", "1");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        process.process_group(0);
-    }
+    sys::Started::prepare(&mut process);
     let home = crate::identity::home();
     let wish = Wish {
         watch: watching,
@@ -140,6 +134,7 @@ fn run_with(
         Err(_) if watch.is_some() => return run_with(dir, at, command, timeout, env, false, more, false),
         Err(error) => return Err(error).with_context(|| format!("starting {command:?}")),
     };
+    let started = sys::Started::hold(&child);
     let mut pipe = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut all = Vec::new();
@@ -167,10 +162,7 @@ fn run_with(
         pause = (pause * 2).min(Duration::from_millis(20));
     };
     // Whatever it started and left running goes with it; otherwise the pipe never closes.
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
+    started.end();
     if timed_out {
         let _ = child.kill();
         let _ = child.wait();

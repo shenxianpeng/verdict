@@ -200,14 +200,16 @@ oracle, and needs an owner. All of it: [docs/oracle.md](docs/oracle.md).
 | `check:NAME` | a test fails that passes on the baseline, on the sealed tests or on the change's own |
 | `contract:NAME` | an interface differs from the baseline's, unless an owner sealed that it would |
 | `budget:NAME` | a measure is over its limit, or grew more than allowed against the baseline measured now |
-| `egress`, `secrets` | the change reaches an address or opens a secret that the baseline does not |
+| `egress`, `secrets` | the change reaches an address or opens a secret that the baseline does not; the run could not be watched on that system |
+| `platform` | the change must be shown on a system that nobody ran the oracle on |
 | `falsifier:NAME` | another program found a command that passes on the baseline and fails on the change, twice |
 | `done` | the intent's own tests are not in place, or were not sealed by an owner |
 | `radius`, `intent` | the change is larger than the policy lets in without a person |
 | `merge` | the baseline moved and the change no longer merges |
 
-Unknown is never `ALLOW`. A failure that the baseline has too is not blamed on
-the change. A test that passes when run again is called flaky and is never
+Every ruling that comes from a run says which system it was run on, and a
+system is only held against itself. Unknown is never `ALLOW`. A failure that
+the baseline has too is not blamed on the change. A test that passes when run again is called flaky and is never
 remembered as a pass.
 
 ## What Temsel is not
@@ -220,10 +222,15 @@ remembered as a pass.
 
 ## What works where, and what does not yet
 
-- **Linux** does everything. **macOS** forks by `clonefile` and runs the whole
-  loop, but cannot watch what a command reaches, so egress and secrets are
-  `unknown` and a verdict there is `REVIEW` at best unless the policy says
-  otherwise. `temsel doctor` tells you.
+- Temsel runs on **Linux, macOS and Windows**, and a verdict can ask for all
+  three: the oracle is run on each, and the verdict says what each showed. A
+  system nobody ran it on is `unknown`. How the other systems are asked:
+  [docs/platforms.md](docs/platforms.md).
+- **Linux** does everything. **macOS and Windows** run the whole loop, but
+  cannot watch what a command reaches, so egress and secrets are `unknown`
+  there and a verdict is `REVIEW` at best unless the policy lets unwatched
+  runs count on that system. The verdict marks that evidence as weaker either
+  way. `temsel doctor` tells you what a machine can do.
 - Keys are files. That the author cannot read the verifier's key is for the
   deployment to arrange (another user, another machine); on one account
   Temsel keeps honest agents apart, not hostile ones.
@@ -231,7 +238,8 @@ remembered as a pass.
   small programs: 50% on Temsel's own suite, 13% on a pytest suite. It can be
   turned off; secrets stay out of reach.
 - There is no service yet. Everything is local to one repository clone; a
-  team shares verdicts by sharing that machine.
+  team shares verdicts by sharing that machine. Between systems, two files
+  are carried by hand or by a CI job.
 
 More: [docs/limits.md](docs/limits.md). The design and its reasons:
 [docs/design.md](docs/design.md). The objects as JSON:

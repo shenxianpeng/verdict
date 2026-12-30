@@ -115,9 +115,9 @@ pub fn here(store: &Store, dir: &Path) -> Result<Fork> {
     // Listing them mounts again what a restart took away, so that comes first.
     let all = list(store);
     let root = Git::at(dir).root()?;
-    let root = root.canonicalize().unwrap_or(root);
+    let root = crate::sys::real(&root).unwrap_or(root);
     all.into_iter()
-        .find(|fork| fork.path.canonicalize().is_ok_and(|path| path == root))
+        .find(|fork| crate::sys::real(&fork.path).is_ok_and(|path| path == root))
         .ok_or_else(|| anyhow!("{} is not a fork: make one with `temsel fork`", root.display()))
 }
 
@@ -242,6 +242,12 @@ fn fill(store: &Store, name: &str, warm: &Path, path: &Path) -> Result<&'static 
 
 /// After a restart the overlay of a fork is gone, and what the author wrote is
 /// still in its upper layer.
+#[cfg(not(unix))]
+fn mount_again(_store: &Store, _fork: &Fork) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn mount_again(store: &Store, fork: &Fork) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     // What is mounted is on a device of its own.
@@ -263,7 +269,7 @@ fn mount_again(store: &Store, fork: &Fork) -> Result<()> {
 #[cfg(target_os = "linux")]
 fn overlay(lower: &Path, upper: &Path, work: &Path, at: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
-    if unsafe { libc::geteuid() } != 0 {
+    if !crate::sys::is_root() {
         bail!("not root");
     }
     let mut options = Vec::new();
@@ -382,6 +388,9 @@ fn copy_file(from: &Path, to: &Path) -> Result<bool> {
     if meta.file_type().is_symlink() {
         #[cfg(unix)]
         std::os::unix::fs::symlink(fs::read_link(from)?, to)?;
+        // Windows lets only some accounts make links; where it does not, git wrote none either.
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_file(fs::read_link(from)?, to);
         return Ok(true);
     }
     if !meta.is_file() {
@@ -398,7 +407,9 @@ fn copy_file(from: &Path, to: &Path) -> Result<bool> {
 }
 
 fn keep_times(from: &Path, to: &Path) {
-    if let (Ok(meta), Ok(file)) = (fs::metadata(from), fs::File::open(to)) {
+    // Windows changes a file's times only through a handle that may write.
+    let file = if cfg!(windows) { fs::File::options().write(true).open(to) } else { fs::File::open(to) };
+    if let (Ok(meta), Ok(file)) = (fs::metadata(from), file) {
         if let Ok(modified) = meta.modified() {
             let _ = file.set_times(fs::FileTimes::new().set_modified(modified));
         }

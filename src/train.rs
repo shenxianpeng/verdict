@@ -15,7 +15,7 @@ use crate::exam::Found;
 use crate::falsify;
 use crate::fork::{self, Fork};
 use crate::identity::Identity;
-use crate::object::{self, Decision, Intent, Radius, Ruling, Status, short};
+use crate::object::{self, Decision, Intent, Platform, Radius, Ruling, Status, short};
 use crate::scope;
 use crate::snapshot::{self, Baseline};
 use crate::store::Store;
@@ -117,8 +117,8 @@ struct Train<'a> {
     fork: Fork,
     /// The tree whose files the fork has now.
     at: String,
-    /// Trees on which the whole oracle held, with what was ruled.
-    held: BTreeMap<String, Vec<Ruling>>,
+    /// Trees on which the whole oracle held, with what was ruled, and the line of this system.
+    held: BTreeMap<String, (Vec<Ruling>, Option<Platform>)>,
     runs: u32,
     /// Claims that break something on top of the ones before them.
     blamed: Vec<Blamed>,
@@ -132,7 +132,11 @@ struct Blamed {
     under: Vec<usize>,
     rulings: Vec<Ruling>,
     next: Vec<String>,
+    here: Option<Platform>,
 }
+
+/// What one run of the whole oracle gave: the rulings, what to do next, and the line of this system.
+type Examined = (Vec<Ruling>, Vec<String>, Option<Platform>);
 
 /// Whether nothing in these rulings speaks against letting the tree in. That
 /// the machine cannot watch is true of every tree alike.
@@ -142,11 +146,12 @@ fn clean(rulings: &[Ruling]) -> bool {
 
 impl Train<'_> {
     /// The whole oracle on one tree, compared with the baseline. No intent's leave counts here.
-    fn examine(&mut self, tree: &str) -> Result<(Vec<Ruling>, Vec<String>)> {
+    fn examine(&mut self, tree: &str) -> Result<Examined> {
         verify::move_to(&self.fork, &self.at, tree)?;
         self.at = tree.to_string();
         let mut session =
             Session::new(self.store, self.config, self.baseline, self.verifier, self.env.clone(), self.fresh);
+        session.on = crate::sys::os();
         session.was.extend(self.before.iter().cloned());
         let found = verify::rule_on_checks(&mut session, &self.fork, tree, &self.before, false)?;
         // Halving asks about some trees twice; the second time the answer is known.
@@ -161,8 +166,10 @@ impl Train<'_> {
         if !refuted(&session) {
             falsify::rule_on_falsifiers(&mut session, &self.fork.path, tree, "")?;
         }
-        behaviour::rule_on_reach(&mut session);
-        Ok((std::mem::take(&mut session.rulings), std::mem::take(&mut session.next)))
+        let (now, was) = (session.now.clone(), session.was.clone());
+        behaviour::rule_on_reach(&mut session, &crate::sys::os(), &now, &was);
+        let here = verify::here(&session);
+        Ok((std::mem::take(&mut session.rulings), std::mem::take(&mut session.next), here))
     }
 
     /// Of `group`, the claims that hold together on top of `under`, and the
@@ -182,9 +189,9 @@ impl Train<'_> {
         if group.is_empty() {
             return Ok((Vec::new(), under_tree.to_string()));
         }
-        let (rulings, next) = self.examine(&folded.tree)?;
+        let (rulings, next, here) = self.examine(&folded.tree)?;
         if clean(&rulings) {
-            self.held.insert(folded.tree.clone(), rulings);
+            self.held.insert(folded.tree.clone(), (rulings, here));
             return Ok((group, folded.tree));
         }
         if group.len() == 1 {
@@ -194,6 +201,7 @@ impl Train<'_> {
                 under: under.to_vec(),
                 rulings,
                 next,
+                here,
             });
             return Ok((Vec::new(), under_tree.to_string()));
         }
@@ -364,7 +372,7 @@ pub fn verify(store: &Store, ids: &[String], key: Option<&str>, fresh: bool) -> 
             // What the verifier built is where the next forks start, once these are in.
             verify::move_to(&train.fork, &train.at, &tree)?;
         }
-        let shared = train.held.get(&tree).cloned().unwrap_or_default();
+        let (shared, here) = train.held.get(&tree).cloned().unwrap_or_default();
         let together: Vec<String> = if good.len() > 1 {
             good.iter().map(|&i| train.parts[i].id.clone()).collect()
         } else {
@@ -373,8 +381,14 @@ pub fn verify(store: &Store, ids: &[String], key: Option<&str>, fresh: bool) -> 
         for &i in &good {
             let part = &train.parts[i];
             let mut session = session();
+            session.author = part.author.clone();
+            verify::require(&mut session, part.intent.as_ref());
             session.rulings = own[i].0.clone();
             session.rulings.extend(shared.iter().cloned());
+            session.platforms.extend(here.clone());
+            // The other systems are asked about the tree with all of them, as this one was.
+            // What fails there fails for all of them: from here nobody can halve on another machine.
+            verify::rule_on_platforms(&mut session, &[(tree.clone(), false)], &part.id)?;
             if !part.accept.is_empty() {
                 session.rule(
                     "done",
@@ -402,6 +416,7 @@ pub fn verify(store: &Store, ids: &[String], key: Option<&str>, fresh: bool) -> 
             let mut session = session();
             session.rulings = own[blamed.part].0.clone();
             session.rulings.extend(blamed.rulings);
+            session.platforms.extend(blamed.here);
             session.next = blamed.next;
             // Alone on the baseline it is a plain verdict. On top of others, it says with whom.
             let mut together: Vec<String> = blamed.under.iter().map(|&i| train.parts[i].id.clone()).collect();

@@ -180,7 +180,8 @@ $ temsel doctor        # 这台机器上 Temsel 能做到什么
 | `check:NAME` | 基线上通过的测试失败了（用封存的测试跑，或用改动自己的跑） |
 | `contract:NAME` | 接口和基线不一样，除非负责人事先封存了“这次会变” |
 | `budget:NAME` | 指标超过上限，或比当场重测的基线增长超过允许值 |
-| `egress`、`secrets` | 改动连了基线没连过的地址，或打开了基线没碰的密钥 |
+| `egress`、`secrets` | 改动连了基线没连过的地址，或打开了基线没碰的密钥；或者那个系统上的运行没法监视 |
+| `platform` | 改动必须在某个系统上验证，而还没有人在那里跑过考题 |
 | `falsifier:NAME` | 别的程序找到一条命令：在基线上通过、在改动上失败，两次都如此 |
 | `done` | 意图自带的测试不在位，或者不是负责人封存的 |
 | `radius`、`intent` | 改动比策略允许“无人看”的范围大 |
@@ -199,14 +200,20 @@ $ temsel doctor        # 这台机器上 Temsel 能做到什么
 
 ## 哪里能用，哪些还没有
 
-- **Linux** 全部可用。**macOS** 用 `clonefile` 做 fork，整个闭环都能跑，
-  但看不到命令碰了什么，所以 egress 和 secrets 是 `unknown`，
-  除非策略另有规定，判决最多是 `REVIEW`。`temsel doctor` 会告诉你。
+- Temsel 能在 **Linux、macOS 和 Windows** 上运行，判决可以要求三个系统都验证：
+  考题在每个系统上各跑一遍，判决里分别写出每个系统的结果。
+  要求了却没人在上面跑过的系统是 `unknown`。
+  其他系统怎么问：[docs/platforms.md](docs/platforms.md)。
+- **Linux** 全部可用。**macOS 和 Windows** 整个闭环都能跑，
+  但看不到命令碰了什么，所以那里的 egress 和 secrets 是 `unknown`，
+  除非策略允许这个系统上没被监视的运行也算数，判决最多是 `REVIEW`。
+  不管算不算数，判决都会标明这份证据更弱。`temsel doctor` 会告诉你这台机器能做什么。
 - 密钥是文件。让作者读不到验证者的密钥，要靠部署来保证（另一个用户、另一台机器）；
   在同一个账号下，Temsel 能隔开粗心的 Agent，隔不开有敌意的。
 - 检查命令打开的每个文件是有代价的：在 Temsel 自己的测试上慢 50%，
   在一个 pytest 项目上慢 13%。可以关掉，机器上的密钥仍然碰不到。
 - 现在还没有服务端。一切都在一个仓库的一份克隆里；团队要共用判决，就得共用那台机器。
+  系统之间靠人或 CI 任务带两个文件来回。
 
 更多见 [docs/limits.md](docs/limits.md)。设计和理由：[docs/design.md](docs/design.md)。
 对象的 JSON 格式：[docs/objects.md](docs/objects.md)。

@@ -6,6 +6,7 @@
 mod assertion;
 mod author;
 mod behaviour;
+mod carry;
 mod config;
 mod drift;
 mod exam;
@@ -21,6 +22,7 @@ mod run;
 mod scope;
 mod snapshot;
 mod store;
+mod sys;
 mod train;
 mod verify;
 mod watch;
@@ -92,6 +94,10 @@ enum Command {
         /// A contract that this change is meant to change
         #[arg(long, value_name = "CONTRACT")]
         may_change: Vec<String>,
+        /// A system the oracle must be run on for this change, besides those the
+        /// baseline asks for: linux, macos, windows
+        #[arg(long = "platform", value_name = "SYSTEM")]
+        platforms: Vec<String>,
         /// The key to seal with; an owner's makes the intent count as the task's own
         #[arg(long = "as", value_name = "KEY")]
         key: Option<String>,
@@ -148,6 +154,32 @@ enum Command {
         /// The verifier's key
         #[arg(long = "as", value_name = "KEY")]
         key: Option<String>,
+        /// Run everything again, even where the answer is known
+        #[arg(long)]
+        fresh: bool,
+        /// What a witness on another system answered (`temsel witness`). Taken in first.
+        #[arg(long = "with", value_name = "FILE")]
+        with: Vec<PathBuf>,
+    },
+    /// Write down what another system must be asked about a claim, with the code it needs
+    Pack {
+        /// The claim; several, if they are verified as one
+        #[arg(required = true)]
+        claims: Vec<String>,
+        /// The file to write; otherwise temsel-CLAIM.questions
+        #[arg(short = 'o', long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Run the oracle on this system on what `temsel pack` wrote, and sign what it showed
+    Witness {
+        /// The file of questions
+        file: PathBuf,
+        /// The key to sign with: a verifier's, or a witness's for this system
+        #[arg(long = "as", value_name = "KEY")]
+        key: Option<String>,
+        /// The file to write; otherwise temsel-SYSTEM.answers
+        #[arg(short = 'o', long, value_name = "FILE")]
+        out: Option<PathBuf>,
         /// Run everything again, even where the answer is known
         #[arg(long)]
         fresh: bool,
@@ -298,11 +330,11 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
             }
             verify::establish(&store, &rev, &owner, old.as_ref(), even_if_broken)
         }
-        Command::Intent { goal, accept, touch, may_change, key } => {
+        Command::Intent { goal, accept, touch, may_change, platforms, key } => {
             let store = Store::open(dir)?;
             let signer = Identity::choose(key.as_deref(), "owner")?;
-            let (id, intent) =
-                author::seal(&store, dir, author::IntentArgs { goal, accept, touch, may_change }, &signer)?;
+            let args = author::IntentArgs { goal, accept, touch, may_change, platforms };
+            let (id, intent) = author::seal(&store, dir, args, &signer)?;
             let mut value = serde_json::to_value(&intent)?;
             value["intent"] = json!(id);
             let mut text = format!("intent {} sealed by {}: {}", short(&id), signer.name, intent.goal);
@@ -318,17 +350,27 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
             if !intent.may_change.is_empty() {
                 text.push_str(&format!("\n  may change the interface: {}", intent.may_change.join(", ")));
             }
+            if !intent.platforms.is_empty() {
+                text.push_str(&format!("\n  must be shown on: {}", intent.platforms.join(", ")));
+            }
             text.push_str(&format!("\nnext: temsel fork --intent {}", short(&id)));
             Ok(Answer::new(value, text))
         }
         Command::Check { names, fresh } => author::check(&Store::open(dir)?, dir, &names, fresh),
         Command::Quick { names, record } => quick::quick(&Store::open(dir)?, dir, &names, record),
         Command::Propose { note } => verify::propose(&Store::open(dir)?, dir, &note),
-        Command::Verify { claims, key, fresh } if claims.len() == 1 => {
-            verify::verify(&Store::open(dir)?, &claims[0], key.as_deref(), fresh)
+        Command::Verify { claims, key, fresh, with } => {
+            let store = Store::open(dir)?;
+            carry::take_all(&store, dir, &with)?;
+            if claims.len() == 1 {
+                verify::verify(&store, &claims[0], key.as_deref(), fresh)
+            } else {
+                train::verify(&store, &claims, key.as_deref(), fresh)
+            }
         }
-        Command::Verify { claims, key, fresh } => {
-            train::verify(&Store::open(dir)?, &claims, key.as_deref(), fresh)
+        Command::Pack { claims, out } => carry::pack(&Store::open(dir)?, dir, &claims, out.as_deref()),
+        Command::Witness { file, key, out, fresh } => {
+            carry::witness(dir, &file, key.as_deref(), out.as_deref(), fresh)
         }
         Command::Claims { all } => verify::claims(&Store::open(dir)?, all),
         Command::Approve { claim, key, note } => {
@@ -363,6 +405,7 @@ fn run(command: Command, dir: &Path) -> Result<Answer> {
                         accept: Vec::new(),
                         touch: Vec::new(),
                         may_change: Vec::new(),
+                        platforms: Vec::new(),
                     };
                     Some(author::seal(&store, dir, args, &signer)?.0)
                 }
@@ -419,17 +462,18 @@ fn doctor() -> Result<Answer> {
         &config::Env::default(),
     );
     let watched = tried.is_ok_and(|ran| ran.watched);
-    let root = unsafe { libc::geteuid() } == 0;
+    let root = sys::is_root();
     let fork = match (std::env::consts::OS, root) {
         ("linux", true) => "overlay",
         ("macos", _) => "clone",
         _ => "clone where the file system can, else copy",
     };
-    let mut text = Vec::new();
+    let os = sys::os();
+    let mut text = vec![format!("system: {os} ({})", std::env::consts::ARCH)];
     text.push(if watched {
         "watch: yes. A verdict rules on what a change connects to and which secrets it opens.".to_string()
     } else {
-        "watch: no. Egress and secrets are `unknown`, so a verdict here is REVIEW at best, unless [policy] allow_unwatched is set. Linux can watch.".to_string()
+        format!("watch: no. What is run here is weaker evidence, and says so: egress and secrets are `unknown`, so a verdict is REVIEW at best, unless an owner sets [policy] allow_unwatched = [\"{os}\"]. Linux can watch.")
     });
     text.push(if place {
         "place: yes. Every fork's commands run at one path, with the build of the baseline already there, and secrets of the machine are hidden from them.".to_string()
@@ -438,7 +482,7 @@ fn doctor() -> Result<Answer> {
     });
     text.push(format!("fork: {fork}"));
     Ok(Answer::new(
-        json!({"watch": watched, "place": place, "hide": place, "fork": fork, "os": std::env::consts::OS}),
+        json!({"watch": watched, "place": place, "hide": place, "fork": fork, "os": os, "arch": std::env::consts::ARCH, "shell": sys::shell().to_string_lossy()}),
         text.join("\n"),
     ))
 }
@@ -528,11 +572,24 @@ probe = [{probe}]
 allow_files = 10
 allow_lines = 400
 
+# Systems that every change must be shown to work on: linux, macos, windows.
+# A verifier runs the oracle where it is; a witness runs it on each of the
+# others (`temsel pack`, `temsel witness`, `temsel verify --with`).
+# Without this, only the system the verifier is on is asked.
+# [platforms]
+# required = ["linux", "macos", "windows"]
+
 [trust]
 # Owners seal the exam and approve what needs review. Verifiers rule on claims.
 # The author of a change can never rule on it, whatever is listed here.
 owners = ["{owner}"]
 verifiers = ["{owner}"]
-{merge}"#
+{merge}
+# Keys that only say what the oracle did on one system (`temsel id new NAME`
+# there). They rule on nothing.
+# [trust.witnesses]
+# macos = []
+# windows = []
+"#
     )
 }

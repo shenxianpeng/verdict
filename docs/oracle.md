@@ -22,11 +22,12 @@ forbidden = ["deploy", ".github"]
 # What is run. Any number of these.
 [[check]]
 name = "test"
-run = "python3 -m pytest -q -rA"   # by `sh -c`, at the root of the tree
+run = "python3 -m pytest -q -rA"   # by `sh -c`, at the root of the tree; on Windows, Git's sh
 format = "auto"                    # cargo, pytest, go, tap, junit:PATH, or auto
 timeout = 600                      # seconds
 inputs = ["src/**", "tests/**"]    # what it reads; empty means the whole tree
 one = "python3 -m pytest -q {}"    # how to run one test alone, to see a failure again
+on = []                            # the systems it is run on; empty means every one
 parts = ["tests/**/test_*.py"]     # for `temsel quick`: files of tests that can each run alone,
 some = "python3 -m pytest -q -rA {}"  # and how to run only some of them; see quick.md
 
@@ -83,16 +84,28 @@ allow_lines = 400
 allow_paths = []
 # Let a change that adds files in sealed places (new tests) in without a person.
 allow_new_tests = false
-# Let a change in although its runs could not be watched (macOS).
+# Let a change in although its runs could not be watched: true, false, or the
+# systems where that may be, such as ["macos", "windows"]. The verdict says
+# which evidence was weaker either way.
 allow_unwatched = false
 # Let in alone only changes whose intent an owner sealed.
 owner_intent = false
+
+# The systems every change must be shown to work on: linux, macos, windows.
+# One that nobody ran the oracle on is unknown. Empty: only where the verifier is.
+[platforms]
+required = ["linux", "macos", "windows"]
 
 [trust]
 # Owners seal the exam, approve what needs review, move the baseline by hand.
 owners = ["ed25519:…"]
 # Verifiers rule on claims. The author of a change never rules on it, whatever is listed here.
 verifiers = ["ed25519:…"]
+
+# Keys that only say what the oracle did on one system. They rule on nothing.
+[trust.witnesses]
+macos = ["ed25519:…"]
+windows = ["ed25519:…"]
 
 [merge]
 # This branch follows the baseline when a change is let in.
@@ -153,6 +166,15 @@ known, by anyone who asks.
   unless `[env] egress` or `secret_files` names it. On Linux the places where
   secrets are kept (`~/.ssh`, `~/.aws`, `~/.config/gh`, Temsel's own keys, …)
   are not there for a command at all.
+
+## More than one system
+
+With `[platforms] required`, the checks are run on each of those systems: by
+the verifier where it is, by a witness on the others
+(`temsel pack`, `temsel witness`, `temsel verify --with`). Each system's
+result on the change is held against the baseline's result from that same
+system. How, and what is weaker on macOS and Windows:
+[platforms.md](platforms.md).
 
 ## Falsifiers
 

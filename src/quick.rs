@@ -603,8 +603,13 @@ pub fn quick(store: &Store, dir: &Path, names: &[String], record: bool) -> Resul
             bail!("the oracle has no check named {name}");
         }
     }
-    let asked: Vec<&Check> =
-        config.checks.iter().filter(|c| names.is_empty() || names.contains(&c.name)).collect();
+    // A check that is for other systems only is not asked here, as `temsel check` does not.
+    let os = crate::sys::os();
+    let asked: Vec<&Check> = config
+        .checks
+        .iter()
+        .filter(|c| (names.is_empty() || names.contains(&c.name)) && c.runs_on(&os))
+        .collect();
     let whole_only: Vec<&str> =
         asked.iter().filter(|c| c.parts.is_empty()).map(|c| c.name.as_str()).collect();
     let split: Vec<&Check> = asked.iter().filter(|c| !c.parts.is_empty()).copied().collect();

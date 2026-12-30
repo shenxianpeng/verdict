@@ -26,7 +26,7 @@ fn what_is_refuted_after_the_merge_moves_the_baseline_back() {
     let repo = Repo::bare(&[("check.sh", "echo 'ok 1 - works'\n"), ("latency", "120\n")]);
     let world = repo.home.parent().unwrap().join("world");
     std::fs::write(&world, "up\n").unwrap();
-    repo.write("probe.sh", &format!("grep -q \"$(cat needs 2>/dev/null || echo up)\" {}\n", world.display()));
+    repo.write("probe.sh", &format!("grep -q \"$(cat needs 2>/dev/null || echo up)\" {}\n", sh_path(&world)));
     let repo = Repo::oracle_on(repo, ORACLE);
     let first = repo.ok(&["baseline"]);
     let seen = repo.ok(&["observe"]);

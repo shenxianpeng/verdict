@@ -120,6 +120,14 @@ Codes you may see, and what to do:
 | `new-egress`, `new-secrets` | your change reaches something the baseline does not | take it out, or ask an owner to allow it |
 | `conflict` | the baseline moved and your change no longer merges | `temsel fork` again and carry the change over |
 | `large` | more files or lines than go in without a person | split the change |
+| `not-run` (platform) | the change must be shown on a system that nobody ran the oracle on yet | nothing: whoever verifies has it run there (`next` says how) |
+| `not-watched` | a run could not be watched on that system | nothing: the policy or an owner decides |
+
+A ruling that comes from a run says which system it was run on:
+`"platform": "windows"`. When your change is refuted on a system you are not
+on, `next` names it ("repair adds at lib.sh:3 on windows"), and the failure
+carries the test, the place and what the run printed there
+(`temsel log EVIDENCE`). Repair it for that system; do not make the test skip there.
 
 `temsel claims` lists every claim and where it stands: `waiting` for a
 verifier, `allowed`, `review` (a person), `approved`, `blocked`, `stale` (the

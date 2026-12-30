@@ -24,10 +24,17 @@ pub fn home() -> PathBuf {
     if let Some(home) = std::env::var_os("TEMSEL_HOME") {
         return PathBuf::from(home);
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".config")
-    });
-    base.join("temsel")
+    if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(base).join("temsel");
+    }
+    // Windows keeps what belongs to one person in %APPDATA%, and has no HOME of its own.
+    if cfg!(windows) {
+        if let Some(base) = std::env::var_os("APPDATA") {
+            return PathBuf::from(base).join("temsel");
+        }
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    PathBuf::from(home.unwrap_or_else(|| "/".into())).join(".config").join("temsel")
 }
 
 fn key_path(name: &str) -> Result<PathBuf> {

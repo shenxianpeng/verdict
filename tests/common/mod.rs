@@ -56,11 +56,13 @@ impl Repo {
     /// Only the files and one commit.
     pub fn bare(files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("repo");
-        let home = dir.path().canonicalize().unwrap().join("home");
+        let root = real(dir.path()).join("repo");
+        let home = real(dir.path()).join("home");
         std::fs::create_dir_all(&root).unwrap();
         let repo = Repo { _dir: dir, root, home, user_home: Default::default() };
         repo.git(&["init", "-q", "-b", "main"]);
+        // The files of these tests are shell scripts: on Windows git must not give them other line ends.
+        repo.git(&["config", "core.autocrlf", "false"]);
         for (path, text) in files {
             repo.write(path, text);
         }
@@ -83,7 +85,13 @@ impl Repo {
     }
 
     pub fn temsel_in(&self, dir: &Path, args: &[&str]) -> Out {
+        self.temsel_with(dir, &[], args)
+    }
+
+    /// With these variables besides: `TEMSEL_TEST_OS` makes one machine stand for another system.
+    pub fn temsel_with(&self, dir: &Path, more: &[(&str, &str)], args: &[&str]) -> Out {
         let mut command = Command::new(env!("CARGO_BIN_EXE_temsel"));
+        command.env_remove("TEMSEL_TEST_OS").envs(more.iter().copied());
         if let Some(home) = &*self.user_home.borrow() {
             command.env("HOME", home);
         }
@@ -121,6 +129,21 @@ impl Repo {
     pub fn fork(&self, name: &str) -> PathBuf {
         PathBuf::from(self.ok(&["fork", name])["path"].as_str().unwrap())
     }
+}
+
+/// The directory with links followed, in the form that git and the shell read on every system.
+pub fn real(path: &Path) -> PathBuf {
+    let whole = path.canonicalize().unwrap();
+    let text = whole.to_string_lossy().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if cfg!(windows) => PathBuf::from(rest),
+        _ => whole,
+    }
+}
+
+/// A path as a shell script can name it: with `/` on every system.
+pub fn sh_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 pub fn write(root: &Path, path: &str, text: &str) {

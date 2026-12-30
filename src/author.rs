@@ -19,6 +19,7 @@ pub struct IntentArgs {
     pub accept: Vec<PathBuf>,
     pub touch: Vec<String>,
     pub may_change: Vec<String>,
+    pub platforms: Vec<String>,
 }
 
 /// Seals an intent against the baseline as it is now.
@@ -26,16 +27,20 @@ pub fn seal(store: &Store, dir: &Path, args: IntentArgs, signer: &Identity) -> R
     let baseline = Baseline::read(store)?;
     let config = baseline.config(&store.git)?;
     crate::config::Globs::new(&args.touch)?;
+    for os in &args.platforms {
+        crate::config::known_system(os)?;
+    }
     for name in &args.may_change {
         if !config.contracts.iter().any(|c| &c.name == name) {
             bail!("there is no contract named {name}");
         }
     }
     let here = Git::at(dir);
-    let root = here.root()?.canonicalize()?;
+    let root = crate::sys::real(&here.root()?)?;
     let mut accept = BTreeMap::new();
     for file in &args.accept {
-        let full = dir.join(file).canonicalize().with_context(|| format!("no file {}", file.display()))?;
+        let full =
+            crate::sys::real(&dir.join(file)).with_context(|| format!("no file {}", file.display()))?;
         let inside =
             full.strip_prefix(&root).map_err(|_| anyhow!("{} is outside the repository", file.display()))?;
         let blob =
@@ -49,6 +54,7 @@ pub fn seal(store: &Store, dir: &Path, args: IntentArgs, signer: &Identity) -> R
         accept,
         touch: args.touch,
         may_change: args.may_change,
+        platforms: args.platforms,
         at: object::now(),
     };
     let id = store.put(&signer.sign(Object::new(Body::Intent(intent.clone()))))?;
@@ -129,7 +135,15 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
     let mut checks = Vec::new();
     let mut text = String::new();
     let mut ok = true;
-    for check in config.checks.iter().filter(|c| names.is_empty() || names.contains(&c.name)) {
+    // A check that is for other systems only cannot be asked here.
+    let os = crate::sys::os();
+    let asked: Vec<_> =
+        config.checks.iter().filter(|c| names.is_empty() || names.contains(&c.name)).collect();
+    let elsewhere: Vec<&str> = asked.iter().filter(|c| !c.runs_on(&os)).map(|c| c.name.as_str()).collect();
+    if !elsewhere.is_empty() {
+        text.push_str(&format!("not asked on {os}, they are for other systems: {}\n", elsewhere.join(", ")));
+    }
+    for check in asked.iter().copied().filter(|c| c.runs_on(&os)) {
         let found = examiner.check(check, &place.root, &tree, &body.env)?;
         let evidence = &found.evidence;
         // What the same check said on the code this work started from, if anyone asked.
@@ -265,7 +279,10 @@ pub fn check(store: &Store, dir: &Path, names: &[String], fresh: bool) -> Result
     note("outside-intent", &touched.outside, "the intent does not name these, so a person will be asked");
     let radius = touched.radius(&config)?;
     Ok(Answer {
-        json: json!({"ok": ok, "snapshot": snapshot, "tree": tree, "checks": checks, "notes": notes, "radius": radius}),
+        json: json!({
+            "ok": ok, "snapshot": snapshot, "tree": tree, "checks": checks, "elsewhere": elsewhere,
+            "notes": notes, "radius": radius,
+        }),
         text,
         code: if ok { 0 } else { 1 },
     })

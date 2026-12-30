@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 /// the commands that the oracle names print.
 pub fn environment(store: &Store, config: &Config) -> Result<BTreeMap<String, String>> {
     let mut about = BTreeMap::new();
-    about.insert("os".to_string(), std::env::consts::OS.to_string());
+    about.insert("os".to_string(), crate::sys::os());
     about.insert("arch".to_string(), std::env::consts::ARCH.to_string());
     if config.env.probe.is_empty() {
         return Ok(about);
@@ -31,7 +31,12 @@ pub fn environment(store: &Store, config: &Config) -> Result<BTreeMap<String, St
         }
     }
     for probe in &config.env.probe {
-        let out = Command::new("sh").arg("-c").arg(probe).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        let out = Command::new(crate::sys::shell())
+            .arg("-c")
+            .arg(probe)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
         let said = match out {
             Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
             _ => "(failed)".to_string(),

@@ -32,9 +32,22 @@ pub struct Found {
     pub evidence: Evidence,
     /// An earlier answer was used, and nothing was run.
     pub reused: bool,
+    /// Who signed it.
+    pub by: String,
 }
 
 impl Examiner<'_> {
+    /// The files a question is about: the whole tree, or those its `inputs` name.
+    fn files(&self, tree: &str, inputs: &[String]) -> Result<serde_json::Value> {
+        if inputs.is_empty() {
+            return Ok(json!(tree));
+        }
+        let globs = Globs::new(inputs)?;
+        let files: BTreeMap<String, String> =
+            self.store.git.files(tree)?.into_iter().filter(|(path, _)| globs.matches(path)).collect();
+        Ok(json!(object::hash(&serde_json::to_vec(&files)?)))
+    }
+
     /// The name of a question: what is run, on which files, in which environment.
     pub fn key(
         &self,
@@ -44,16 +57,51 @@ impl Examiner<'_> {
         env: &str,
         inputs: &[String],
     ) -> Result<String> {
-        let files = if inputs.is_empty() {
-            json!(tree)
-        } else {
-            let globs = Globs::new(inputs)?;
-            let files: BTreeMap<String, String> =
-                self.store.git.files(tree)?.into_iter().filter(|(path, _)| globs.matches(path)).collect();
-            json!(object::hash(&serde_json::to_vec(&files)?))
-        };
+        let files = self.files(tree, inputs)?;
         let question = json!({"property": property, "spec": spec, "files": files, "env": env, "network": self.config.env.network, "opens": self.config.env.watch_files, "secret_files": self.config.env.secret_files});
         Ok(object::hash(&serde_json::to_vec(&question)?))
+    }
+
+    /// The same question with no machine in it: what is run, on which files.
+    /// Each system answers it for itself, and the answers are found under this name.
+    pub fn question(
+        &self,
+        property: &str,
+        spec: &serde_json::Value,
+        tree: &str,
+        inputs: &[String],
+    ) -> Result<String> {
+        let files = self.files(tree, inputs)?;
+        let question = json!({"property": property, "spec": spec, "files": files, "network": self.config.env.network, "opens": self.config.env.watch_files, "secret_files": self.config.env.secret_files});
+        Ok(object::hash(&serde_json::to_vec(&question)?))
+    }
+
+    /// The question that a check asks of a tree, with no machine in it.
+    pub fn question_of(&self, check: &Check, tree: &str) -> Result<String> {
+        let spec = json!({"run": check.run, "format": check.format});
+        self.question(&format!("check:{}", check.name), &spec, tree, &check.inputs)
+    }
+
+    /// What was answered to a question on another system, newest first, by
+    /// those whose word counts there and never by `except`, the author of the
+    /// claim. A run that failed, was flaky or did not end is an answer too: it
+    /// cannot be asked again from here.
+    pub fn answers(&self, os: &str, question: &str, trusted: &[String], except: &str) -> Vec<Found> {
+        let mut all = Vec::new();
+        for id in self.store.listed("answers", &format!("{os}-{question}")) {
+            let Ok(object) = self.store.get(&id) else { continue };
+            let Some(by) = identity::signer(&object) else { continue };
+            if by == except || !trusted.contains(&by) {
+                continue;
+            }
+            if let Body::Evidence(evidence) = object.body {
+                if evidence.os == os && evidence.question == question {
+                    all.push(Found { id, evidence, reused: true, by });
+                }
+            }
+        }
+        all.sort_by(|a, b| b.evidence.at.cmp(&a.evidence.at));
+        all
     }
 
     /// An earlier answer to the same question, by someone whose word counts here.
@@ -70,17 +118,19 @@ impl Examiner<'_> {
             if let Body::Evidence(evidence) = object.body {
                 // What failed once and passed once is not known.
                 if evidence.key == key && evidence.flaky.is_empty() && evidence.exit.is_some() {
-                    return Some(Found { id, evidence, reused: true });
+                    return Some(Found { id, evidence, reused: true, by });
                 }
             }
         }
         None
     }
 
-    pub fn keep(&self, evidence: Evidence) -> Result<Found> {
+    pub fn keep(&self, mut evidence: Evidence) -> Result<Found> {
+        evidence.os = crate::sys::os();
+        evidence.arch = std::env::consts::ARCH.to_string();
         let id = self.store.put(&self.signer.sign(Object::new(Body::Evidence(evidence.clone()))))?;
-        self.store.file_under("evidence", &evidence.key, &id)?;
-        Ok(Found { id, evidence, reused: false })
+        file(self.store, &id, &evidence)?;
+        Ok(Found { id, evidence, reused: false, by: self.signer.public() })
     }
 
     /// Whether what a build leaves behind may come along into forks: only where
@@ -104,7 +154,10 @@ impl Examiner<'_> {
     /// A file as a path in the tree, however the output named it: tools remember
     /// whole paths from earlier runs elsewhere.
     fn in_tree(&self, file: &str, dir: &Path) -> String {
-        if file.is_empty() || (!file.starts_with('/') && !file.starts_with("..")) {
+        let file = &crate::sys::slashed(file);
+        if file.is_empty()
+            || (!file.starts_with('/') && !file.starts_with("..") && !Path::new(file).is_absolute())
+        {
             return file.to_string();
         }
         let at = self.store.dir.join("at");
@@ -127,7 +180,7 @@ impl Examiner<'_> {
             Some(parts.as_path())
         });
         match inside {
-            Some(path) if !path.as_os_str().is_empty() => path.to_string_lossy().to_string(),
+            Some(path) if !path.as_os_str().is_empty() => crate::sys::slashed(&path.to_string_lossy()),
             _ => file.to_string(),
         }
     }
@@ -140,6 +193,7 @@ impl Examiner<'_> {
         if let Some(found) = self.known(&key) {
             return Ok(found);
         }
+        let question = self.question(&property, &spec, tree, &check.inputs)?;
         let ran = self.run(dir, &check.run, check.timeout)?;
         let text = ran.text();
         let mut parsed = parse::parse(&check.format, &check.run, &text, dir);
@@ -184,6 +238,7 @@ impl Examiner<'_> {
         let evidence = Evidence {
             key,
             property,
+            question,
             tree: tree.to_string(),
             env: env.to_string(),
             run: check.run.clone(),
@@ -205,4 +260,14 @@ impl Examiner<'_> {
         };
         self.keep(evidence)
     }
+}
+
+/// Files evidence where it is looked for: under its key, and under the system
+/// and the question it answers.
+pub fn file(store: &Store, id: &str, evidence: &Evidence) -> Result<()> {
+    store.file_under("evidence", &evidence.key, id)?;
+    if !evidence.os.is_empty() && !evidence.question.is_empty() {
+        store.file_under("answers", &format!("{}-{}", evidence.os, evidence.question), id)?;
+    }
+    Ok(())
 }

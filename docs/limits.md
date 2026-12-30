@@ -47,9 +47,11 @@ skipped, and lines with assertions that go.
 ## Watching
 
 - Only Linux (x86_64, aarch64) can note what a command connects to and which
-  files it opens. On macOS these rulings are `unknown`, so a verdict is
-  `REVIEW` at best unless `[policy] allow_unwatched = true`. `temsel doctor`
-  says what a machine can do.
+  files it opens. On macOS and Windows these rulings are `unknown`, so a
+  verdict is `REVIEW` at best unless `[policy] allow_unwatched` names the
+  system. Either way the verdict says that the evidence from there is weaker.
+  `temsel doctor` says what a machine can do. What watching there would take:
+  [platforms.md](platforms.md).
 - Watching sees attempts to connect and to open, not what was sent. A change
   that sends other data to an address the baseline already uses is not seen.
 - A name that is looked up is noted as `dns`, not by name.
@@ -72,12 +74,30 @@ skipped, and lines with assertions that go.
   noticed when a run opens one that was there before the run. A file a run
   makes for itself is not a secret.
 
+## Systems
+
+- Temsel runs on Linux, macOS and Windows, and a verdict can ask for all
+  three. Only checks are asked on the systems the verifier is not on;
+  contracts, budgets and falsifiers run where the verifier is.
+- On macOS and Windows nothing keeps the code that is run from the key that
+  signs the evidence. Use a witness key there: it speaks for one system and
+  rules on nothing. Run witnesses on machines that are thrown away.
+- The system named in evidence is its signer's word. Nothing proves it.
+- The questions and the answers are files that someone carries
+  (`temsel pack`, `temsel witness`, `temsel verify --with`). Nothing sends them.
+- Claims verified as one are blocked as one when another system refutes the
+  tree with all of them: halving needs the machine.
+- On Windows the commands are run by the `sh` of Git for Windows. A project
+  whose checks need `cmd` or PowerShell calls them from there. What a command
+  started and left running is ended through a job object; a program that was
+  started in the instant before it was put into the job can be missed.
+
 ## Forks
 
 - With root on Linux a fork is an overlay mount: tens of milliseconds for any
   size (a 484 MB environment: 25 ms). Without root it is a reflink copy where
   the file system has them (btrfs, xfs), else a plain copy (the same 484 MB:
-  0.3 s). On macOS it is `clonefile`.
+  0.3 s). On macOS it is `clonefile`. On Windows it is a plain copy.
 - Every fork's commands run at one path (`.git/temsel/at`), so that what the
   baseline built (which often has its own path inside) still works. That
   needs Linux. Elsewhere a fork starts with the files of the tree only and
@@ -120,5 +140,5 @@ saves nothing where every test reads everything. In full:
 
 - A service: remote submit, a shared store, verdicts on pull requests.
 - Garbage collection of old objects and logs.
-- Windows.
+- Watching on macOS and Windows.
 - Git trees are named by SHA-1, as in git. Temsel's own objects use BLAKE3.

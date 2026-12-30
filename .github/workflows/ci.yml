@@ -10,8 +10,73 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked
+
+  # One verdict from three real machines, as examples/three-systems tells it:
+  # Linux asks, macOS and Windows answer, Linux rules.
+  ask:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install --path . --locked --debug
+      - run: sh examples/three-systems/ask.sh | tee ask.txt
+        shell: bash
+      # The keys in here were made a moment ago for this run alone, and open nothing.
+      - run: |
+          tar -C /tmp -cf demo.tar temsel-three-systems
+          cp -r /tmp/temsel-three-systems/carry carry
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asked
+          path: |
+            demo.tar
+            ask.txt
+            carry
+  witness:
+    needs: ask
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install --path . --locked --debug
+      - uses: actions/download-artifact@v4
+        with:
+          name: asked
+      - run: |
+          CARRY=carry sh examples/three-systems/witness.sh | tee witness.txt
+          cp carry/*.answers .
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: answers-${{ matrix.os }}
+          path: |
+            *.answers
+            witness.txt
+  rule:
+    needs: witness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install --path . --locked --debug
+      - uses: actions/download-artifact@v4
+      - run: |
+          tar -C /tmp -xf asked/demo.tar
+          cp answers-*/*.answers /tmp/temsel-three-systems/carry/
+          sh examples/three-systems/rule.sh | tee rule.txt
+          { echo '```console'; cat asked/ask.txt; for f in answers-*/witness.txt; do echo; cat "$f"; done; cat rule.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      # What each system is known to do with these three changes.
+      - run: |
+          grep -c '^ALLOW' rule.txt | grep -qx 1
+          grep -q 'REFUTED check:test on macos \[fails\]' rule.txt
+          grep -q 'REFUTED check:test on windows \[fails\]' rule.txt
+          grep -q 'bumps_the_version' rule.txt
+          grep -q 'says_which_report_is_newest' rule.txt
+        shell: bash
