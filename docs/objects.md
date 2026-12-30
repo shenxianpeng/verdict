@@ -12,7 +12,8 @@ with a log of every move.
 `temsel show ID` prints any object, with `signed: true` if its signature is
 right. A prefix of an id is enough where it is unique.
 
-All objects have `temsel` (the format, 1) and `kind`. All but snapshots have
+All objects have `temsel` (the format, 2 now; what format 1 wrote is still
+read) and `kind`. All but snapshots have
 `by` (an Ed25519 public key) and `sig` over everything else.
 
 ## Intent
@@ -28,6 +29,7 @@ What a change is for, sealed before the work starts.
   "accept": {"tests/test_discount.py": "ddb01f4a…"},
   "touch": ["shop/**"],
   "may_change": ["api"],
+  "platforms": ["windows"],
   "at": 1798584783
 }
 ```
@@ -37,10 +39,12 @@ as it was then: checks, contracts, budgets and every sealed file. `accept` are
 files that say when the work is done, by path and content; the verifier puts
 them into the tree before it runs the oracle, whatever the author did to them.
 `touch` are the paths the change may touch (empty: any). `may_change` are
-contracts that this change is meant to change.
+contracts that this change is meant to change. `platforms` are systems the
+oracle must have been run on for this change, besides those the baseline asks
+for.
 
 An intent counts for what it allows (`accept`, `may_change`) only if an owner
-signed it. An author may seal its own (`temsel fork --goal …`); that records
+signed it. What it asks for on top (`platforms`) counts whoever signed it. An author may seal its own (`temsel fork --goal …`); that records
 what it set out to do and allows nothing.
 
 ## Snapshot
@@ -73,6 +77,8 @@ whole change (`satisfies`) and one for each property the oracle names
   "key": "c23cac2a…",
   "property": "check:test",
   "tree": "0a21cf94…", "env": "96344af0…",
+  "os": "linux", "arch": "x86_64",
+  "question": "5be0a7c1…",
   "run": "python3 -m pytest -q -rA",
   "exit": 0, "ms": 417, "passed": true,
   "tests": {"tests/test_cart.py::test_total_counts_quantity": "pass"},
@@ -94,6 +100,11 @@ answered once: whoever asks it again gets this object, if its signer is someone
 whose word counts for them. For a verdict that is verifiers only; an author's
 evidence helps authors and settles nothing.
 
+`os` is the system it was run on: `linux`, `macos` or `windows`. `question` is
+the key without the machine in it: the same on every system, so that the
+answers of several systems to one question are found side by side
+([platforms.md](platforms.md)). Both are the signer's word, as all of it is.
+
 `watched`, `opens`, `hidden` say what could be seen of the run: attempts to
 connect, every file it opened, and whether the machine's secrets were out of
 its reach. `egress` and `secrets` are what it reached. `log` is everything it
@@ -112,8 +123,13 @@ Evidence of a flaky run or of one that did not end is never used again.
   "decision": "ALLOW",
   "radius": {"class": "small", "files": 2, "lines": 15, "paths": ["shop/cart.py", "tests/test_discount.py"]},
   "rulings": [
-    {"property": "check:test", "status": "holds", "detail": "6 tests", "evidence": ["…", "…"]},
-    {"property": "contract:api", "status": "holds", "code": "changed-as-intended", "detail": "+discount(amount)"}
+    {"property": "check:test", "platform": "linux", "status": "holds", "detail": "6 tests", "evidence": ["…", "…"]},
+    {"property": "check:test", "platform": "macos", "status": "holds", "detail": "6 tests", "evidence": ["…", "…"]},
+    {"property": "contract:api", "platform": "linux", "status": "holds", "code": "changed-as-intended", "detail": "+discount(amount)"}
+  ],
+  "platforms": [
+    {"os": "linux", "required": true, "ran": true, "status": "holds", "watched": true, "by": ["ed25519:…"], "env": "96344af0…"},
+    {"os": "macos", "required": true, "ran": true, "status": "holds", "watched": false, "by": ["ed25519:…"], "env": "1c04e2f9…"}
   ],
   "together": [],
   "next": ["temsel merge d44f433bb0b4"],
@@ -126,6 +142,15 @@ change merged with the baseline as it is now. Each ruling is `holds`,
 `refuted` or `unknown`, with the evidence on both sides (the change's run and
 the baseline's). The decision follows from them and from nothing else: any
 `refuted` is `BLOCK`, else any `unknown` is `REVIEW`, else `ALLOW`.
+
+A ruling that comes from a run has `platform`: the system of that run. One
+without it is true of the change wherever it runs (`scope`, `radius`, …).
+`platforms` has one line for each system the verdict speaks about: the one
+the verifier is on, and every other that the baseline or the intent asks for.
+`ran` is whether the oracle was run there at all, `status` the worst of the
+rulings about it (`unknown` when nothing ran), `watched` whether every run
+there was watched, `by` who ran it. A line adds nothing to the rulings; it
+is them, read by system.
 
 A verdict counts only if its signer is a verifier in the baseline's
 `temsel.toml`, is not the claim's author, and `baseline` is the baseline as it

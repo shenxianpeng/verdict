@@ -24,7 +24,7 @@ Objects never change. Code trees are git trees.
 - **Snapshot**: a git tree and the hash of the environment (system, processor,
   and the output of commands such as `rustc --version`). It has no author.
 - **Claim**: a snapshot, a property, who claims it.
-- **Evidence**: a command, the tree and environment it ran on, exit code,
+- **Evidence**: a command, the tree, the system and the environment it ran on, exit code,
   time, each test with its result, each failure with file, line and the shortest
   command to see it again, what it reached on the network, the whole output by
   hash. Its *key* is the hash of the question (the part of the tree the command
@@ -48,6 +48,9 @@ Intents, claims, evidence and verdicts are signed with Ed25519 keys.
    and unknown is never `ALLOW`.
 5. **No model says "pass".** Anything may try to refute a change, a model too,
    but only with a command that Temsel then runs itself.
+6. **A system speaks for itself.** What was run on Linux says nothing about
+   Windows. Where a change must work on several systems, the oracle is run on
+   each, and one that nobody ran it on is `unknown`.
 
 ## The loop
 
@@ -105,9 +108,25 @@ and halved where it does not hold until the claim that breaks it is found.
 Each of the others gets a verdict that names its companions, and they land
 together.
 
+## More than one system
+
+A program for Linux, macOS and Windows is tried on each. A verifier runs the
+oracle where it is; for the others it takes what was answered there to the
+same question. That needs nothing new: evidence was already named by its
+question and counted by its signer. A question has the machine in it (the
+`key`) and, since this, also a name without it, under which the answers of
+all systems are found.
+
+Who may answer for a system: verifiers, and *witnesses*, keys that the
+baseline lists for one system and that can do nothing but say what the oracle
+did there. A verdict lists each system apart, and every ruling made from a
+run says which system the run was on. Evidence from a run that could not be
+watched is marked, and the policy says where such evidence may let a change
+in. All of it: [platforms.md](platforms.md).
+
 ## Trust
 
-`temsel.toml` in the baseline lists the keys of owners and verifiers. Nothing
+`temsel.toml` in the baseline lists the keys of owners, verifiers and witnesses. Nothing
 else gives a key any power, and a change cannot add its own author there
 without an owner approving that change. A verdict, an approval, a rollback:
 each is an object signed by a key, checked against that list when it is used.
