@@ -235,24 +235,34 @@ fn stable_path(store: &Store) -> Result<Option<PathBuf>> {
     Ok(Some(at))
 }
 
-/// Makes every file of the tree look changed just now. A tool that keeps what
-/// it made of a file for as long as the file looks the same (an interpreter
-/// its compiled code, a build its outputs) then has to open the file again,
-/// and so shows that it depends on it.
+/// Makes files look changed. A tool that keeps what it made of a file for as
+/// long as the file looks the same (an interpreter its compiled code, a build
+/// its outputs) then has to open the file again, and so shows that it depends
+/// on it. `second` must be one that none of the files was given before: some
+/// tools, Python among them, compare times by the whole second.
 #[cfg(unix)]
-fn make_new(dir: &Path, files: &[String]) {
+fn make_new(dir: &Path, files: &[String], second: i64) {
     use std::os::unix::ffi::OsStrExt;
+    let times = [
+        libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT },
+        libc::timespec { tv_sec: second as libc::time_t, tv_nsec: 0 },
+    ];
     for file in files {
         if let Ok(path) = std::ffi::CString::new(dir.join(file).as_os_str().as_bytes()) {
             unsafe {
-                libc::utimensat(libc::AT_FDCWD, path.as_ptr(), std::ptr::null(), libc::AT_SYMLINK_NOFOLLOW)
+                libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW)
             };
         }
     }
 }
 
 #[cfg(not(unix))]
-fn make_new(_dir: &Path, _files: &[String]) {}
+fn make_new(_dir: &Path, _files: &[String], _second: i64) {}
+
+/// A second that is later than now and later than `last`.
+fn next_second(last: i64) -> i64 {
+    (object::now() as i64 + 1).max(last + 1)
+}
 
 /// Runs one part alone and notes what it read. `None` where commands cannot be watched.
 fn record_part(
@@ -262,11 +272,12 @@ fn record_part(
     dir: &Path,
     part: &str,
     stale: &[String],
+    second: i64,
     links: &HashSet<String>,
 ) -> Result<Option<Recorded>> {
     let at = stable_path(store)?;
     let command = fill(&check.some, &[part]);
-    make_new(dir, stale);
+    make_new(dir, stale, second);
     let Some(ran) =
         run::run_reading(dir, at.as_deref(), &command, Duration::from_secs(check.timeout), &config.env)?
     else {
@@ -440,6 +451,7 @@ pub fn map(
                     // In a new fork every file may have something kept about it; after
                     // that, only the files that the part before this one asked about.
                     let mut stale = files.clone();
+                    let mut second = 0;
                     loop {
                         if problem.lock().unwrap().is_some()
                             || unwatched.load(std::sync::atomic::Ordering::Relaxed)
@@ -447,7 +459,8 @@ pub fn map(
                             break;
                         }
                         let Some(part) = queue.lock().unwrap().pop() else { break };
-                        match record_part(store, config, check, &fork.path, &part, &stale, &links) {
+                        second = next_second(second);
+                        match record_part(store, config, check, &fork.path, &part, &stale, second, &links) {
                             Ok(Some(recorded)) => {
                                 stale = recorded.reads.iter().chain(&recorded.looks).cloned().collect();
                                 results.lock().unwrap().insert(part, recorded);
@@ -667,7 +680,12 @@ fn ask(
     changed: &[(char, String)],
 ) -> Result<Asked> {
     let (parts, files, _) = parts_of(&store.git, check, tree)?;
-    let map = map(store, config, check, baseline, &here.author)?;
+    // A tree that is the baseline's needs no asking, and no notes to know that.
+    let map = if changed.is_empty() {
+        load(&map_file(store, &spec(config, check, &baseline.env), &baseline.tree))
+    } else {
+        map(store, config, check, baseline, &here.author)?
+    };
     let known_tests: usize = map.iter().flat_map(|map| map.parts.values()).map(|part| part.tests.len()).sum();
 
     // What to run, and why everything if it comes to that.
@@ -675,6 +693,7 @@ fn ask(
     let mut whole: Option<&str> = None;
     let mut unread: Vec<&String> = Vec::new();
     match &map {
+        None if changed.is_empty() => {}
         None => whole = Some("this system cannot note what a test reads"),
         Some(_) if changed.iter().any(|(_, path)| path.rsplit('/').next() == Some(".gitignore")) => {
             whole = Some("the change touches .gitignore, which decides what belongs to a tree")
@@ -729,9 +748,13 @@ fn ask(
         said["tests"] = json!({"ran": 0, "known": known_tests});
         said["failures"] = json!([]);
         text.push_str(&format!(
-            "{}: NOTHING TO RUN (no part of {} reads what changed)\n",
+            "{}: NOTHING TO RUN ({})\n",
             check.name,
-            parts.len()
+            if changed.is_empty() {
+                "the tree is the baseline's".to_string()
+            } else {
+                format!("no part of {} reads what changed", parts.len())
+            }
         ));
         unread_text(&mut text);
         return Ok(Asked { ok: true, whole: false, json: said, text });
@@ -982,6 +1005,7 @@ mod tests {
         assert!(chosen[1].because.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_path_as_a_command_saw_it() {
         let dir = tempfile::tempdir().unwrap();

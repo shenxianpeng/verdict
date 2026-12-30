@@ -216,6 +216,38 @@ t tests/add.t::adds "$(add 1 2)" 3
     assert_eq!(parts(&check), ["tests/add.t"]);
 }
 
+/// Python trusts what it compiled while the file has the same size and was
+/// changed in the same second. Parts that run one after the other within a
+/// second must each see every file as changed.
+#[test]
+fn a_cache_that_counts_in_whole_seconds_hides_nothing() {
+    let cached = |name: &str| {
+        format!(
+            r#"mkdir -p out
+now=$(stat -c %Y lib/add.sh)
+if [ "$(cat out/add.second 2>/dev/null)" != "$now" ]; then cp lib/add.sh out/add.sh; echo "$now" > out/add.second; fi
+. ./out/add.sh
+t tests/{name}.t::adds "$(add 1 2)" 3
+"#
+        )
+    };
+    let names: Vec<String> = (0..12).map(|n| format!("add{n:02}")).collect();
+    let texts: Vec<(String, String)> =
+        names.iter().map(|name| (format!("tests/{name}.t"), cached(name))).collect();
+    let mut files: Vec<(&str, &str)> =
+        FILES.iter().copied().filter(|(path, _)| *path != "tests/add.t").collect();
+    files.extend(texts.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+    let repo = Repo::oracle(&files, ORACLE);
+    let fork = repo.fork("a");
+    if !watches(&repo) {
+        return;
+    }
+    write(&fork, "lib/add.sh", "add() { echo $(($1 + $2 + 1)); }\n");
+    // Whether they fail now depends on the second this test writes in; that they are all run does not.
+    let (_, check) = quick(&repo, &fork);
+    assert_eq!(check["parts"], serde_json::json!({"ran": 12, "of": 13}), "every part that uses lib/add.sh");
+}
+
 #[test]
 fn a_new_baseline_keeps_what_the_difference_cannot_reach() {
     let repo = repo();
