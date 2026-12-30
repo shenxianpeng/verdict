@@ -55,7 +55,10 @@ run and the answer says so.
 A tool that keeps what it made of a file for as long as the file looks the same
 (Python its compiled modules, a build its outputs) never opens the file again.
 So before each part is noted, every file of the tree is made to look changed:
-the tool has to open it, and shows that it depends on it.
+the tool has to open it, and shows that it depends on it. Python compares the
+time of a file by the whole second, so each part gets a second of its own, later
+than any before. (The first trial below found this: with one time for all
+parts, 14 failing tests of one broken line were not run.)
 
 When the baseline moves, the notes of the old one are kept for every part that
 the difference between the two cannot reach. Only the others are run again.
@@ -112,7 +115,8 @@ $ temsel quick
 - `selection`: `reads` when parts were chosen by what they read; `whole` when
   everything was run, with `why`.
 - `ran`: each part that was run, with the changed paths through which the
-  change reaches it, or `"new": true`.
+  change reaches it, or `"new": true`. At most 50 are listed, as for `unread`;
+  `parts.ran` is how many there were, and `run` names them all.
 - A failure has the test, the file and line, the line of the test as written
   (`assertion`), the two values, the shortest command that shows it again
   (`repro`), what the same test did on the baseline (`on_baseline`: `passes`,
@@ -166,5 +170,115 @@ Other limits:
   package: correct, and no faster.
 - Failures are not run a second time to see whether they are flaky.
   `temsel check` does that.
-- Noting what the parts read takes about as long as running every part alone,
-  once for a baseline.
+- Noting what the parts read takes as long as running every part alone, each
+  time the baseline moves in a file the parts read. That is several times the
+  whole check (see below), because every part starts its runner anew.
+- A file that comes or goes in a directory where Python looks for modules (the
+  root of the repository, for `python -m pytest`) reaches every part: it could
+  be a module of that name.
+
+## What was measured
+
+Two repositories of other people, read and never written: a clone on a Linux
+machine in the cloud, Python 3.13, two cores for each trial. The scripts are in
+[tools/quick-trial](../tools/quick-trial); the numbers are theirs, not rounded
+in favour of anything.
+
+### rich
+
+[Textualize/rich](https://github.com/Textualize/rich) at `7d14833`: 63 files of
+tests, 976 tests, the whole check takes 5.2 s.
+
+**One line of source broken, 80 times** (a comparison turned round, a constant
+moved by one, a statement taken out; `mutants.py`):
+
+| | `quick` | whole check |
+|---|---|---|
+| seconds, median | 0.93 | 5.29 |
+| seconds, mean | 2.56 | 5.67 |
+| all 80 together | 205 s | 454 s |
+| files of tests run, median | 4% | all |
+
+The whole check saw a new failure for 28 of the 80 lines, 972 failing tests in
+all. `quick` reported 971 of them, and none that the whole check did not have.
+The one it did not run, `tests/test_console.py::test_brokenpipeerror`, passed
+when the whole check ran it again on the same broken code: it races two
+programs over a pipe, and its file does not read the file that was broken. So
+no failure that a change caused was missed. For 5 lines `quick` ran nothing
+(no test reads the file); the whole check found nothing there either.
+
+Where a line did break something, `quick` took 4.86 s (median) against 5.37 s:
+the lines that break tests are in the files that most tests read.
+
+**The last 40 steps of the main line, each held against the one before**
+(`replay.py`):
+
+| | steps | `quick`, median | whole check, median |
+|---|---|---|---|
+| ran nothing (notes, change log) | 12 | 0.03 s | 5.2 s |
+| ran some files of tests | 25 | 5.21 s | 5.18 s |
+| ran everything | 3 | 5.4 s | 5.3 s |
+| all 40 together | | 118 s | 210 s |
+
+38 tests gave another result after a step than before it. `quick` ran 37 of
+them. The one it did not run is `test_brokenpipeerror` again, on a step that
+changed only `CHANGELOG.md`: it had failed before and passed after.
+
+The steps that changed code changed `rich/text.py`, `rich/console.py`,
+`rich/cells.py`: files that 44 to 53 of the 63 files of tests read. There
+`quick` runs nearly everything and saves nothing. And each time the baseline
+moved in such a file, noting the parts again took 14.9 s (median): three times
+the whole check.
+
+### fastapi
+
+[fastapi/fastapi](https://github.com/fastapi/fastapi) at `a9b888c`: 558 files of
+tests, 5,294 tests, the whole check takes 109 s in one process. Two tests fail
+there on the baseline already, for want of things this machine does not have;
+`quick` said so (`"on_baseline": "fails"`) and did not count them.
+
+Noting all parts took 551 s on two cores: five times the whole check, since
+each of 558 parts starts Python and imports the package for itself.
+
+What the notes say (`reach.py`; read from the notes, not timed):
+
+| Changed file | files | reaches | their parts take |
+|---|---|---|---|
+| `fastapi/**`, the package | 44 of 55 | 506 or 537 of the 558 files of tests | as long as the whole check |
+| `fastapi/**`, the rest | 11 | 1 to 46 | 2 to 130 s |
+| `docs_src/**`, the examples | 437 of 490 | 1 | 1.9 s (median) |
+| `docs_src/**`, the rest | 53 | 2 to 16 | 7 s (median), 3 to 30 s |
+
+Three real steps of the main line were replayed, then the trial was stopped:
+each step that changes the package takes nine minutes of noting, and these
+steps are of two kinds only.
+
+| Step | `quick` ran | `quick` | whole check |
+|---|---|---|---|
+| the version in `fastapi/__init__.py` | 537 of 558 files of tests | 106.0 s | 112.1 s |
+| a fix in `fastapi/dependencies/utils.py`, with its tests | 543 of 559 | 109.9 s | 111.2 s |
+| release notes | nothing | 0.08 s | about 110 s |
+
+39 tests gave another result after a step than before it; `quick` ran all 39.
+Of the last 21 steps of that main line, 7 change only release notes, 1 only the
+workflows, and 13 change `fastapi/__init__.py` or a file every test imports.
+
+### What this says
+
+- **Nothing a change caused was missed**, in 80 broken lines and 40 real steps,
+  after the one hole the first trial found was closed. Both trials were on
+  Python and pytest; that is all they show.
+- **It is seconds for a change in a file that few tests read**: a test, an
+  example, a module at the edge, a document. On rich that is the middle case
+  of a broken line picked at random (0.9 s for 5.3 s); on fastapi a change of
+  an example (2 s for 109 s).
+- **It saves nothing for a change in the middle of a package.** Every test
+  imports those files, so every test read them, and a file is the smallest
+  thing the system can see being read. The real steps of both repositories
+  are mostly of this kind.
+- **The notes are dear**: three to five whole checks each time the baseline
+  moves in the middle of the package.
+
+Getting below a file (which test ran which function or line) cannot be seen
+from outside the program. It takes the coverage tool of each language, and is
+not built.

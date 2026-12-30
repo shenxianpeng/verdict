@@ -265,6 +265,7 @@ fn next_second(last: i64) -> i64 {
 }
 
 /// Runs one part alone and notes what it read. `None` where commands cannot be watched.
+#[allow(clippy::too_many_arguments)]
 fn record_part(
     store: &Store,
     config: &Config,
@@ -541,7 +542,32 @@ pub fn map(
     std::fs::create_dir_all(maps_dir(store))?;
     crate::store::write_whole(&file, &serde_json::to_vec(&map)?)?;
     crate::store::write_whole(&latest, baseline.tree.as_bytes())?;
+    forget(store, &spec);
     Ok(Some(map))
+}
+
+/// How many baselines' notes are kept for one check: forks may still be held
+/// against a baseline or two before the last.
+const KEPT: usize = 4;
+
+/// Removes the notes of baselines long gone. Losing notes costs time, never an answer.
+fn forget(store: &Store, spec: &str) {
+    let start = format!("{}-", object::short(spec));
+    let Ok(entries) = std::fs::read_dir(maps_dir(store)) else { return };
+    let mut maps: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(&start) && name.ends_with(".json")
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    maps.sort();
+    let gone = maps.len().saturating_sub(KEPT);
+    for (_, file) in maps.into_iter().take(gone) {
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 /// Where the author is: a fork, or any working tree, and what it is held against.
