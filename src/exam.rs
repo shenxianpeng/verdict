@@ -104,7 +104,10 @@ impl Examiner<'_> {
     /// A file as a path in the tree, however the output named it: tools remember
     /// whole paths from earlier runs elsewhere.
     fn in_tree(&self, file: &str, dir: &Path) -> String {
-        if file.is_empty() || (!file.starts_with('/') && !file.starts_with("..")) {
+        let file = &crate::sys::slashed(file);
+        if file.is_empty()
+            || (!file.starts_with('/') && !file.starts_with("..") && !Path::new(file).is_absolute())
+        {
             return file.to_string();
         }
         let at = self.store.dir.join("at");
@@ -127,7 +130,7 @@ impl Examiner<'_> {
             Some(parts.as_path())
         });
         match inside {
-            Some(path) if !path.as_os_str().is_empty() => path.to_string_lossy().to_string(),
+            Some(path) if !path.as_os_str().is_empty() => crate::sys::slashed(&path.to_string_lossy()),
             _ => file.to_string(),
         }
     }

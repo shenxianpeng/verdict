@@ -19,6 +19,7 @@ mod run;
 mod scope;
 mod snapshot;
 mod store;
+mod sys;
 mod train;
 mod verify;
 mod watch;
@@ -408,7 +409,7 @@ fn doctor() -> Result<Answer> {
         &config::Env::default(),
     );
     let watched = tried.is_ok_and(|ran| ran.watched);
-    let root = unsafe { libc::geteuid() } == 0;
+    let root = sys::is_root();
     let fork = match (std::env::consts::OS, root) {
         ("linux", true) => "overlay",
         ("macos", _) => "clone",

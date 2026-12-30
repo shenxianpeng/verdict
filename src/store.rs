@@ -20,8 +20,7 @@ impl Store {
         let common = match Git::at(from).common_dir() {
             Ok(common) => common,
             // A fork whose files a restart took away is still inside its store.
-            Err(error) => from
-                .canonicalize()
+            Err(error) => crate::sys::real(from)
                 .ok()
                 .and_then(|from| {
                     from.ancestors()

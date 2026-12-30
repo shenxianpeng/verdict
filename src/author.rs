@@ -32,10 +32,11 @@ pub fn seal(store: &Store, dir: &Path, args: IntentArgs, signer: &Identity) -> R
         }
     }
     let here = Git::at(dir);
-    let root = here.root()?.canonicalize()?;
+    let root = crate::sys::real(&here.root()?)?;
     let mut accept = BTreeMap::new();
     for file in &args.accept {
-        let full = dir.join(file).canonicalize().with_context(|| format!("no file {}", file.display()))?;
+        let full =
+            crate::sys::real(&dir.join(file)).with_context(|| format!("no file {}", file.display()))?;
         let inside =
             full.strip_prefix(&root).map_err(|_| anyhow!("{} is outside the repository", file.display()))?;
         let blob =
