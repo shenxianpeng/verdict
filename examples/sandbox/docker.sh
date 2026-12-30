@@ -4,14 +4,16 @@
 # Builds Temsel from this tree inside the container, asks `temsel doctor`, then
 # runs the story. Prints what the container can do and every verdict.
 #
-#   examples/sandbox/docker.sh                 the two capabilities Temsel needs
+#   examples/sandbox/docker.sh                 with what Temsel needs
 #   CAPS="" examples/sandbox/docker.sh         a plain container: REVIEW at best
 #   EXTRA="--runtime=runsc" …                  any other option of `docker run`
 set -e
 tree=$(cd "$(dirname "$0")/../.." && pwd)
 # SYS_PTRACE: to read what a watched command asks the kernel for (watch).
 # SYS_ADMIN: to mount, for overlay forks and one path for every fork (place).
-CAPS=${CAPS---cap-add SYS_PTRACE --cap-add SYS_ADMIN}
+# apparmor=unconfined: where the host has AppArmor (Ubuntu), Docker's profile
+# refuses every mount even with SYS_ADMIN. Without it: watch, but no place.
+CAPS=${CAPS---cap-add SYS_PTRACE --cap-add SYS_ADMIN --security-opt apparmor=unconfined}
 exec ${DOCKER:-docker} run --rm $CAPS $EXTRA \
   -v "$tree":/temsel:ro \
   -v temsel-sandbox-cargo:/usr/local/cargo/registry \
