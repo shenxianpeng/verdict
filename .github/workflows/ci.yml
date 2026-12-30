@@ -15,3 +15,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --locked
+  sandbox:
+    # The story of examples/shop inside a container, on both processors:
+    # what a Mac or Windows with Docker gets. See docs/sandbox.md.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: examples/sandbox/docker.sh 2>&1 | tee out.txt
+      - shell: bash
+        run: |
+          grep '^watch: yes' out.txt
+          grep '^place: yes' out.txt
+          grep '(overlay' out.txt
+          test "$(grep -c 'ALLOW' out.txt)" = 6
+          test "$(grep -c 'BLOCK' out.txt)" = 3

@@ -205,7 +205,7 @@ $ temsel doctor        # 这台机器上 Temsel 能做到什么
   在一个 pytest 项目上慢 13%。可以关掉，机器上的密钥仍然碰不到。
 - 现在还没有服务端。一切都在一个仓库的一份克隆里；团队要共用判决，就得共用那台机器。
 
-更多见 [docs/limits.md](docs/limits.md)。设计和理由：[docs/design.md](docs/design.md)。
+更多见 [docs/limits.md](docs/limits.md)。在 Mac 或 Windows 上用容器运行：[docs/sandbox.md](docs/sandbox.md)。设计和理由：[docs/design.md](docs/design.md)。
 对象的 JSON 格式：[docs/objects.md](docs/objects.md)。
 
 ## 名字
