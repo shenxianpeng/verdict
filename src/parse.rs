@@ -38,6 +38,7 @@ pub fn parse(format: &str, run: &str, output: &str, root: &Path) -> Parsed {
         "cargo" => cargo(run, output),
         "pytest" => pytest(run, output),
         "go" => go(output),
+        "nextest" => nextest(output),
         "tap" => tap(output),
         "exit" => Parsed::default(),
         _ if format.starts_with("junit:") => junit_files(&format[6..], root),
@@ -124,6 +125,79 @@ fn quote(text: &str) -> String {
     } else {
         format!("'{}'", text.replace('\'', "'\\''"))
     }
+}
+
+/// `cargo nextest run`: one line for each test, `STATUS [ time] (n/m) binary test`, and
+/// under a failure what the test wrote.
+fn nextest(output: &str) -> Parsed {
+    let mut parsed = Parsed::default();
+    let mut detail: Option<String> = None;
+    let mut reading = false;
+    for line in output.lines() {
+        let trimmed = line.trim_start();
+        let status = trimmed.split(' ').next().unwrap_or("");
+        let named = trimmed[status.len()..].trim_start().strip_prefix('[').and_then(|rest| {
+            let rest = rest.split_once(']')?.1.trim_start();
+            let rest = match rest.strip_prefix('(') {
+                Some(counted) => counted.split_once(')')?.1.trim_start(),
+                None => rest,
+            };
+            let (binary, test) = rest.split_once(' ')?;
+            Some((binary, test.trim()))
+        });
+        let outcome = match status {
+            "PASS" | "LEAK" | "FLAKY" => Some(Outcome::Pass),
+            "FAIL" | "TIMEOUT" | "ABORT" | "LEAK-FAIL" => Some(Outcome::Fail),
+            "SKIP" => Some(Outcome::Skip),
+            _ if status.starts_with("SIG") => Some(Outcome::Fail),
+            _ => None,
+        };
+        if let (Some(outcome), Some((binary, test))) = (outcome, named) {
+            let full = format!("{binary} {test}");
+            parsed.set(&full, outcome);
+            (detail, reading) = (None, false);
+            if outcome == Outcome::Fail {
+                let failure = parsed.failure(&full);
+                failure.repro = format!(
+                    "cargo nextest run -E {}",
+                    quote(&format!("binary_id({binary}) & test(={test})"))
+                );
+                // The same line comes again in the summary, with nothing under it.
+                if failure.message.is_empty() {
+                    detail = Some(full);
+                }
+            }
+            continue;
+        }
+        if trimmed.starts_with("stderr ") || trimmed.starts_with("stdout ") || trimmed.starts_with("output ")
+        {
+            reading = detail.is_some() && !trimmed.starts_with("stdout ");
+            continue;
+        }
+        if !line.starts_with("    ") && !line.trim().is_empty() {
+            (detail, reading) = (None, false);
+            continue;
+        }
+        let (Some(test), true) = (&detail, reading) else { continue };
+        let failure = parsed.failure(test);
+        if let Some(at) = trimmed.find("panicked at ") {
+            if let Some((file, line_number)) = place(&trimmed[at + 12..]) {
+                (failure.file, failure.line) = (file, line_number);
+            }
+        } else if !trimmed.starts_with("note: run with")
+            && !trimmed.starts_with("stack backtrace")
+            && !trimmed.is_empty()
+        {
+            if !failure.message.is_empty() {
+                failure.message.push('\n');
+            }
+            failure.message.push_str(line.strip_prefix("    ").unwrap_or(line));
+        }
+    }
+    for failure in &mut parsed.failures {
+        failure.message = shorten(&failure.message, 600);
+    }
+    parsed
 }
 
 fn cargo(run: &str, output: &str) -> Parsed {
@@ -775,5 +849,41 @@ FAIL\texample.com/other\t0.001s
         assert_eq!((failure.file.as_str(), failure.line), ("src/lib.rs", 4));
         assert!(failure.message.starts_with("error[E0308]: mismatched types"));
         assert_eq!(auto("cargo test", output), Parsed::default());
+    }
+
+    #[test]
+    fn nextest_names_each_test_by_its_binary() {
+        let output = "\
+    Starting 4 tests across 2 binaries (1 test skipped)
+        PASS [   0.005s] (1/4) toy::outer from_outside
+        FAIL [   0.005s] (2/4) toy tests::wrong
+  stdout ───
+
+    running 1 test
+    test tests::wrong ... FAILED
+
+  stderr ───
+
+    thread 'tests::wrong' (9292) panicked at src/lib.rs:6:26:
+    assertion `left == right` failed
+      left: 3
+     right: 4
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.006s] ( 3/4) toy tests::adds
+────────────
+     Summary [   0.006s] 4 tests run: 3 passed, 1 failed, 1 skipped
+        FAIL [   0.005s] (2/4) toy tests::wrong
+error: test run failed
+";
+        let parsed = parse("nextest", "cargo nextest run", output, Path::new("."));
+        assert_eq!(parsed.tests.len(), 3);
+        assert_eq!(parsed.tests["toy tests::wrong"], Outcome::Fail);
+        assert_eq!(parsed.tests["toy tests::adds"], Outcome::Pass);
+        assert_eq!(parsed.tests["toy::outer from_outside"], Outcome::Pass);
+        let failure = &parsed.failures[0];
+        assert_eq!((failure.file.as_str(), failure.line), ("src/lib.rs", 6));
+        assert_eq!(failure.message, "assertion `left == right` failed\n  left: 3\n right: 4");
+        assert_eq!(failure.repro, "cargo nextest run -E 'binary_id(toy) & test(=tests::wrong)'");
     }
 }

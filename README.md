@@ -32,6 +32,42 @@ next: take back the changes to tests/test_cart.py, or ask an owner to approve th
 That agent broke shipping and edited the test until its own run was green.
 The verdict was given on the test as the baseline has it.
 
+## One command
+
+Before any of that is set up, in any repository:
+
+```console
+$ temsel
+temsel: `.venv/bin/python -m pytest -q -rA` (from pyproject.toml)
+the change against origin/main (a10988cf1897): 4 files, 12 lines
+
+BROKE     1 test passes on origin/main and fails with the change
+    tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit  tests/util_test.py:1591
+      AssertionError: assert '5MB' == '5 MB'
+      see it: .venv/bin/python -m pytest -q tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit
+WEAKENED  4 tests were changed, deleted or skipped, and as origin/main has them would fail on the changed code
+    tests/engine_test.py::TestFilesValidator::test_a_file_touched_twice_is_one_offender  (changed)
+      AssertionError: assert 'big.bin (5MB)' == 'big.bin (5 MB)'
+    …
+same      2533 tests as before
+ran       14 of 21 test files; the others read nothing that changed
+
+BLOCK: 1 test passes on origin/main and fails with the change (and 1 more above)  (26 s)
+```
+
+No `temsel.toml`, no key, no baseline. Temsel finds how the repository runs
+its tests, runs them on your change and on the branch you left, and says
+which results changed, which tests were deleted or weakened, and which changed
+files no test opened: `ALLOW`, `REVIEW` or `BLOCK`, as text for you and as
+JSON for an agent. Your working directory is not written to. After the first
+run a small change takes seconds, because only the test files that read what
+changed are run again.
+
+This is the author's own look, not a verdict: it is not signed and runs where
+the change was made. Everything below (sealed intent, a verifier who is not
+the author, signed evidence, policy) is there when you want it, and none of it
+is needed for this. All of it: [docs/first-run.md](docs/first-run.md).
+
 ## Four objects
 
 Everything in Temsel is one of four things, each named by the hash of its
@@ -175,6 +211,12 @@ Temsel is one program. It needs git, and Rust 1.85 or newer to build.
 ```console
 $ cargo install --git https://github.com/temsel/temsel
 $ cd your-repository
+$ temsel               # nothing to set up: what does my change do to the tests?
+```
+
+That is all for the first look. For verdicts by someone who is not the author:
+
+```console
 $ temsel init          # writes temsel.toml with a first guess at your oracle, and makes your key
 $ $EDITOR temsel.toml  # the test command, the sealed paths, who is trusted
 $ git add temsel.toml && git commit -m "The oracle"
@@ -230,6 +272,8 @@ remembered as a pass.
 - Looking at every file a command opens costs time where tests start many
   small programs: 50% on Temsel's own suite, 13% on a pytest suite. It can be
   turned off; secrets stay out of reach.
+- Bare `temsel` chooses tests by what they read on Linux only; on macOS it
+  runs every test file each time and cannot name unread files.
 - There is no service yet. Everything is local to one repository clone; a
   team shares verdicts by sharing that machine.
 

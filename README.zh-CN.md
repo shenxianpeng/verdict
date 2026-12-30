@@ -28,6 +28,40 @@ next: take back the changes to tests/test_cart.py, or ask an owner to approve th
 
 这个 Agent 改坏了运费的计算，又把测试改到自己跑出来是绿的。判决用的是基线里的那份测试。
 
+## 一条命令
+
+上面这些都还没配置的时候，在任何仓库里：
+
+```console
+$ temsel
+temsel: `.venv/bin/python -m pytest -q -rA` (from pyproject.toml)
+the change against origin/main (a10988cf1897): 4 files, 12 lines
+
+BROKE     1 test passes on origin/main and fails with the change
+    tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit  tests/util_test.py:1591
+      AssertionError: assert '5MB' == '5 MB'
+      see it: .venv/bin/python -m pytest -q tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit
+WEAKENED  4 tests were changed, deleted or skipped, and as origin/main has them would fail on the changed code
+    tests/engine_test.py::TestFilesValidator::test_a_file_touched_twice_is_one_offender  (changed)
+      AssertionError: assert 'big.bin (5MB)' == 'big.bin (5 MB)'
+    …
+same      2533 tests as before
+ran       14 of 21 test files; the others read nothing that changed
+
+BLOCK: 1 test passes on origin/main and fails with the change (and 1 more above)  (26 s)
+```
+
+不需要 `temsel.toml`，不需要密钥，不需要基线。Temsel 自己找出这个仓库的测试怎么跑，
+在你的改动上和你离开的那个分支上各跑一遍，然后说：哪些测试结果变了，
+哪些测试被删掉或被削弱了，哪些改过的文件没有任何测试打开过；
+结论是 `ALLOW`、`REVIEW` 或 `BLOCK`，给人看的是文字，给 Agent 的是 JSON。
+它不往你的工作目录里写任何东西。第一次运行之后，小改动只要几秒，
+因为只有读到了改动文件的测试文件会重新跑。
+
+这是作者自己看一眼，不是判决：没有签名，而且就在写改动的地方运行。
+下面讲的一切（封存的意图、不是作者的验证者、带签名的证据、策略）想用的时候都在，
+用这条命令时一样也不需要。全部内容见 [docs/first-run.md](docs/first-run.md)。
+
 ## 四个对象
 
 Temsel 里只有四种东西，每一个都用内容的哈希命名，和 git 一样。
@@ -157,6 +191,12 @@ Temsel 是一个程序。需要 git；构建需要 Rust 1.85 或更新。
 ```console
 $ cargo install --git https://github.com/temsel/temsel
 $ cd your-repository
+$ temsel               # 什么都不用配置：我的改动对测试做了什么？
+```
+
+第一眼只需要这些。要让不是作者的人来判决：
+
+```console
 $ temsel init          # 写出 temsel.toml（对你的考卷的第一个猜测），并生成你的密钥
 $ $EDITOR temsel.toml  # 测试命令、封存的路径、信任谁
 $ git add temsel.toml && git commit -m "The oracle"
@@ -206,6 +246,8 @@ $ temsel doctor        # 这台机器上 Temsel 能做到什么
   在同一个账号下，Temsel 能隔开粗心的 Agent，隔不开有敌意的。
 - 检查命令打开的每个文件是有代价的：在 Temsel 自己的测试上慢 50%，
   在一个 pytest 项目上慢 13%。可以关掉，机器上的密钥仍然碰不到。
+- 不带参数的 `temsel` 只有在 Linux 上才能按“测试读了什么”来挑测试；
+  在 macOS 上它每次都跑全部测试文件，也说不出哪些文件没被读到。
 - 现在还没有服务端。一切都在一个仓库的一份克隆里；团队要共用判决，就得共用那台机器。
 
 更多见 [docs/limits.md](docs/limits.md)。设计和理由：[docs/design.md](docs/design.md)。

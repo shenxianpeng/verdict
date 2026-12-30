@@ -116,6 +116,17 @@ out wrongly. So it is a hint and never evidence; only Linux can do it; and it
 saves nothing where every test reads everything. In full:
 [quick.md](quick.md).
 
+## One command
+
+Bare `temsel` is the author's own look at a change: not signed, run on the
+author's machine, with the author's environment. It is not a verdict, and an
+author who wants to lie about it can. It chooses tests the way `temsel quick`
+does, with the same hole, and only on Linux; elsewhere it runs every file of
+tests each time and cannot say which changed files were not read. "Read" means
+opened, by a file of tests, not exercised by a test. It does not see a change
+of the environment (`--fresh` asks again). Runners that name no tests give
+pass or fail only. In full: [first-run.md](first-run.md).
+
 ## Not there yet
 
 - A service: remote submit, a shared store, verdicts on pull requests.

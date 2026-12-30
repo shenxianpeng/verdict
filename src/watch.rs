@@ -98,10 +98,23 @@ pub struct Wish<'a> {
     pub reads: bool,
     /// Leave it the network.
     pub network: bool,
+    /// The directory it runs in.
+    pub dir: Option<&'a Path>,
     /// Show the directory it runs in at this path, the same for every fork.
     pub at: Option<(&'a Path, &'a Path)>,
+    /// Lay other files over the directory it runs in, for this command only.
+    pub over: Option<&'a Over>,
     pub secret_files: &'a [String],
     pub temsel_home: &'a Path,
+}
+
+/// Files laid over a directory: what is in `upper` is seen in place of what
+/// the directory holds, and what the command writes goes to `upper` too. The
+/// directory itself is left as it is. Linux only.
+#[derive(Clone, Debug)]
+pub struct Over {
+    pub upper: std::path::PathBuf,
+    pub work: std::path::PathBuf,
 }
 
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
@@ -244,6 +257,10 @@ mod linux {
                     std::ffi::CString::new(at.as_os_str().as_bytes()).unwrap(),
                 )
             });
+            let over = match (wish.over, wish.dir) {
+                (Some(over), Some(dir)) => Some(over_options(dir, over)?),
+                _ => None,
+            };
             let (network, watch) = (wish.network, wish.watch);
             // Where the command gets its own view of the file system, secrets are not in it.
             let hide: Vec<(std::ffi::CString, bool)> =
@@ -271,6 +288,14 @@ mod linux {
                                     "a place where secrets are kept cannot be hidden",
                                 ));
                             }
+                        }
+                    }
+                    if let Some((options, dir)) = &over {
+                        if !apart(uid, &maps, libc::CLONE_NEWNS)
+                            || !private_mounts()
+                            || !lay_over(options, dir)
+                        {
+                            return Err(std::io::Error::other("nothing can be laid over the directory"));
                         }
                     }
                     // A network of its own, if it can be had; if not, attempts are still noted.
@@ -510,6 +535,37 @@ mod linux {
                 std::ptr::null(),
             ) == 0
                 && libc::chdir(at.as_ptr()) == 0
+        }
+    }
+
+    /// The options of the mount, and where it goes. `None`: these paths cannot be written as options.
+    fn over_options(dir: &Path, over: &super::Over) -> Option<(std::ffi::CString, std::ffi::CString)> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut options = Vec::new();
+        for (key, path) in [("lowerdir=", dir), (",upperdir=", &over.upper), (",workdir=", &over.work)] {
+            let bytes = path.as_os_str().as_bytes();
+            if bytes.iter().any(|b| matches!(b, b',' | b':' | b'\\' | 0)) {
+                return None;
+            }
+            options.extend_from_slice(key.as_bytes());
+            options.extend_from_slice(bytes);
+        }
+        // Without root, what the overlay notes about a file goes where a user may write it.
+        if unsafe { libc::geteuid() } != 0 {
+            options.extend_from_slice(b",userxattr");
+        }
+        Some((
+            std::ffi::CString::new(options).ok()?,
+            std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?,
+        ))
+    }
+
+    /// Mounts the overlay on the directory itself, and goes into it.
+    unsafe fn lay_over(options: &std::ffi::CStr, dir: &std::ffi::CStr) -> bool {
+        unsafe {
+            libc::mount(c"overlay".as_ptr(), dir.as_ptr(), c"overlay".as_ptr(), 0, options.as_ptr().cast())
+                == 0
+                && libc::chdir(dir.as_ptr()) == 0
         }
     }
 
