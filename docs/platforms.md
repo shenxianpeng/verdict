@@ -201,7 +201,182 @@ Linux, where they were written. This is what Temsel's CI printed, on GitHub's
 Linux, macOS and Windows machines; the scripts are in
 [examples/three-systems](../examples/three-systems).
 
-<!-- three-systems: output -->
+```console
+# 1. The owner asks for three systems, and names a witness for each of the two it is not on
+
+$ temsel --text init
+wrote temsel.toml: read it, commit it, then `temsel baseline`
+owner key: ed25519:ox9SN6GVZC98m02RWhT4IV2whQhJEjJOd8edb9xtnSw
+
+$ tail -n 14 temsel.toml
+required = ["linux", "macos", "windows"]
+
+[policy]
+# Nobody can watch a run on macOS or Windows yet. Their evidence is weaker;
+# this project lets it count, and every verdict says which evidence it was.
+allow_unwatched = ["macos", "windows"]
+
+[trust]
+owners = ["ed25519:ox9SN6GVZC98m02RWhT4IV2whQhJEjJOd8edb9xtnSw"]
+verifiers = ["ed25519:ox9SN6GVZC98m02RWhT4IV2whQhJEjJOd8edb9xtnSw"]
+
+[trust.witnesses]
+macos = ["ed25519:JD7MKf+z6xB4VP7AsF0RYSf+7XJELNQ60QLoHw7qZhk"]
+windows = ["ed25519:AgoqLiZZtKRiBFKAKJbwABIdlIC8yWVB32fNsqjt7D0"]
+
+$ temsel --text baseline HEAD
+baseline 45219f5b871d (commit 50f8ba1e2f82)
+
+$ temsel --text doctor
+system: linux (x86_64)
+watch: yes. A verdict rules on what a change connects to and which secrets it opens.
+place: no. Forks start with the files of the tree only and build for themselves, unless [env] movable is set; secrets of the machine are not hidden.
+fork: clone where the file system can, else copy
+
+# 2. Three agents, three changes. Each passes where it was written
+  count: test: PASS (33 ms, 2 tests)
+  inplace: test: PASS (33 ms, 2 tests)
+  link: test: PASS (33 ms, 2 tests)
+
+$ temsel --text claims
+waiting  7119f32012db  agent-3    newest: a link named latest, as everyone has it
+           temsel verify 7119f32012db
+waiting  249b61fa3d89  agent-2    bump: edit the file in place, with no file beside it
+           temsel verify 249b61fa3d89
+waiting  986f950e4d15  agent-1    Add count: how many reports there are
+           temsel verify 986f950e4d15
+
+# 3. The verifier rules on the first. It can speak for the system it is on, and for no other
+
+$ temsel --text verify 986f950e4d15
+REVIEW  1 files, 3 lines: small radius  (verdict 991cf67c0b0a)
+  linux    holds    watched
+  macos    not run  no evidence from there
+  windows  not run  no evidence from there
+  holds   scope
+  holds   check:test on linux: 2 tests
+  holds   egress on linux
+  holds   secrets on linux
+  unknown platform on macos [not-run]: nobody whose word counts on macos ran the oracle there: no answer for check:test on the change
+  unknown platform on windows [not-run]: nobody whose word counts on windows ran the oracle there: no answer for check:test on the change
+next: have the oracle run on macos and on windows: `temsel pack 986f950e4d15` here, `temsel witness FILE` there, then `temsel verify 986f950e4d15 --with ANSWERS` here
+next: or an owner lets it in without those systems: `temsel approve`, then `temsel merge`
+
+# 4. So it writes down what the other systems must be asked, with the code they need
+
+$ temsel --text pack 986f950e4d15 249b61fa3d89 7119f32012db -o /tmp/temsel-three-systems/carry/asked.questions
+/tmp/temsel-three-systems/carry/asked.questions: 3 trees to run the oracle on, 2864 bytes
+next, on each other system (macos, windows): temsel witness asked.questions
+then here, for each of 986f950e4d15, 249b61fa3d89, 7119f32012db: temsel verify CLAIM --with ANSWERS …
+
+# On macos: the oracle is run on the baseline and on each change, and what it showed is signed
+
+$ temsel --text witness asked.questions
+witness on macos (not watched: weaker evidence), signed by TEMSEL_KEY
+  baseline a46f8abb33b2  check:test  pass  2 tests, 127 ms
+  change   a190c8a2bf1a  check:test  pass  2 tests, 91 ms
+  change   bfa5de9ea966  check:test  FAIL  2 tests, 104 ms: bumps_the_version
+  change   e48e76953546  check:test  pass  2 tests, 65 ms
+/Users/runner/work/temsel/temsel/carry/macos.answers: take it to the verifier, who runs `temsel verify CLAIM --with macos.answers`
+
+# On windows: the oracle is run on the baseline and on each change, and what it showed is signed
+
+$ temsel --text witness asked.questions
+witness on windows (not watched: weaker evidence), signed by TEMSEL_KEY
+  baseline a46f8abb33b2  check:test  pass  2 tests, 989 ms
+  change   a190c8a2bf1a  check:test  pass  2 tests, 238 ms
+  change   bfa5de9ea966  check:test  pass  2 tests, 218 ms
+  change   e48e76953546  check:test  FAIL  2 tests, 303 ms: says_which_report_is_newest
+D:/a/temsel/temsel/carry/windows.answers: take it to the verifier, who runs `temsel verify CLAIM --with windows.answers`
+
+# 5. The answers are back. The first change holds on all three systems
+
+$ temsel --text verify 986f950e4d15 --with /tmp/temsel-three-systems/carry/macos.answers --with /tmp/temsel-three-systems/carry/windows.answers
+ALLOW  1 files, 3 lines: small radius  (verdict 1827464199f2)
+  linux    holds    watched
+  macos    holds    not watched: weaker evidence
+  windows  holds    not watched: weaker evidence
+  holds   scope
+  holds   check:test on linux: 2 tests
+  holds   egress on linux
+  holds   secrets on linux
+  holds   check:test on macos: 2 tests
+  holds   egress on macos [not-watched]: not watched on macos, and the policy lets that in
+  holds   secrets on macos [not-watched]: not watched on macos, and the policy lets that in
+  holds   check:test on windows: 2 tests
+  holds   egress on windows [not-watched]: not watched on windows, and the policy lets that in
+  holds   secrets on windows [not-watched]: not watched on windows, and the policy lets that in
+next: temsel merge 986f950e4d15
+(exit 0)
+
+# 6. The second passes on Linux and on Windows. On macOS, sed -i means something else
+
+$ temsel --text verify 249b61fa3d89
+BLOCK  1 files, 2 lines: small radius  (verdict ce938b15aba9)
+  linux    holds    watched
+  macos    REFUTED  not watched: weaker evidence
+  windows  holds    not watched: weaker evidence
+  holds   scope
+  holds   check:test on linux: 2 tests
+  holds   egress on linux
+  holds   secrets on linux
+  REFUTED check:test on macos [fails]: 1 of 2 tests fail that pass on the baseline
+      bumps_the_version  tests/run.sh:13
+        got 'version=1', want 'version=2' (tests/run.sh:13)
+  holds   egress on macos [not-watched]: not watched on macos, and the policy lets that in
+  holds   secrets on macos [not-watched]: not watched on macos, and the policy lets that in
+  holds   check:test on windows: 2 tests
+  holds   egress on windows [not-watched]: not watched on windows, and the policy lets that in
+  holds   secrets on windows [not-watched]: not watched on windows, and the policy lets that in
+next: repair bumps_the_version at tests/run.sh:13 on macos (see it: sh tests/run.sh bumps_the_version)
+(exit 1)
+
+# 7. The third passes on Linux and on macOS. The shell that Git brings to Windows copies where others link
+
+$ temsel --text verify 7119f32012db
+BLOCK  1 files, 4 lines: small radius  (verdict c2f68f18db5f)
+  linux    holds    watched
+  macos    holds    not watched: weaker evidence
+  windows  REFUTED  not watched: weaker evidence
+  holds   scope
+  holds   check:test on linux: 2 tests
+  holds   egress on linux
+  holds   secrets on linux
+  holds   check:test on macos: 2 tests
+  holds   egress on macos [not-watched]: not watched on macos, and the policy lets that in
+  holds   secrets on macos [not-watched]: not watched on macos, and the policy lets that in
+  REFUTED check:test on windows [fails]: 1 of 2 tests fail that pass on the baseline
+      says_which_report_is_newest  tests/run.sh:16
+        got '', want 'r2.txt' (tests/run.sh:16)
+  holds   egress on windows [not-watched]: not watched on windows, and the policy lets that in
+  holds   secrets on windows [not-watched]: not watched on windows, and the policy lets that in
+next: repair says_which_report_is_newest at tests/run.sh:16 on windows (see it: sh tests/run.sh says_which_report_is_newest)
+(exit 1)
+
+# 8. Only the first goes in
+
+$ temsel --text merge 986f950e4d15
+merged: commit 10e91a35f2b9, the new baseline is a042a127f720
+(exit 0)
+
+$ temsel --text merge 249b61fa3d89
+temsel: no verdict on 249b61fa3d89 against the baseline as it is now: temsel verify 249b61fa3d89
+(exit 2)
+
+$ temsel --text claims --all
+stale    7119f32012db  agent-3    newest: a link named latest, as everyone has it
+           the baseline moved since it was judged: temsel verify 7119f32012db
+stale    249b61fa3d89  agent-2    bump: edit the file in place, with no file beside it
+           the baseline moved since it was judged: temsel verify 249b61fa3d89
+in       986f950e4d15  agent-1    Add count: how many reports there are
+(exit 0)
+```
+
+The second change uses `sed -i` with no suffix, which the `sed` of macOS reads
+differently. The third makes a symbolic link, which the shell that Git brings
+to Windows replaces by a copy. Neither can be seen from Linux, and neither is
+a matter of opinion: each verdict names the system, the test, the line, and
+the command that shows it again there.
 
 ## Not yet
 
