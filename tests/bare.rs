@@ -242,15 +242,79 @@ fn where_nothing_can_be_laid_over_the_directory_a_copy_answers_the_same() {
     let repo = Repo::bare(&FILES);
     break_sub(&repo);
     repo.write("out/built", "left by a build\n");
-    let out = temsel(&repo, &[], &[("TEMSEL_VIEW", "copy")]);
+    // The copy is made where temporary files go, outside the repository.
+    let tmp = repo.root.parent().unwrap().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out = temsel(&repo, &[], &[("TEMSEL_VIEW", "copy"), ("TMPDIR", tmp.to_str().unwrap())]);
     assert_eq!(out.code, 1, "{}", out.raw);
     assert_eq!(names(&out.json["checks"][0]["broke"]), ["subtracts"]);
     let how = out.json["checks"][0]["base"]["how"][0].as_str().unwrap();
     assert!(["copy", "reflink", "clone"].contains(&how), "{how}");
     assert_eq!(repo.git(&["status", "--porcelain"]), "M lib.sh");
-    // Nothing is left behind.
+    // Nothing is left behind, there or in the repository.
+    assert_eq!(std::fs::read_dir(tmp).unwrap().count(), 0);
     let tmp = repo.root.join(".git/temsel/tmp");
     assert_eq!(std::fs::read_dir(tmp).unwrap().count(), 0);
+}
+
+/// A runner that looks for its file in the directories above, as `npm` does for
+/// `package.json` and `cargo` for `Cargo.toml`, and runs the tests where it finds it.
+const UPWARD: &str = r#"d=$PWD; while [ ! -f "$d/suite.sh" ] && [ "$d" != / ]; do d=$(dirname "$d"); done; cd "$d" && sh suite.sh"#;
+
+/// The change brings the first tests, one of which fails.
+fn first_tests() -> Repo {
+    let repo = Repo::bare(&[("README.md", "Nothing to run yet.\n")]);
+    repo.write("suite.sh", "echo 'ok 1 - passes'\necho 'not ok 2 - fails'\necho '1..2'\nexit 1\n");
+    repo
+}
+
+#[test]
+fn a_copy_is_not_where_a_runner_that_looks_upward_finds_the_change_and_calls_it_the_base() {
+    // Inside the repository, the runner found `suite.sh` of the change above the copy that
+    // has none, the new tests ran as "the base", and the one that fails had "failed before".
+    let repo = first_tests();
+    let out = temsel(&repo, &["--run", UPWARD], &[("TEMSEL_VIEW", "copy")]);
+    assert_eq!(out.code, 1, "{}", out.raw);
+    let check = &out.json["checks"][0];
+    let how = check["base"]["how"][0].as_str().unwrap();
+    assert!(["copy", "reflink", "clone"].contains(&how), "{how}");
+    assert_eq!(check["base"]["passed"], 0, "{}", out.raw);
+    assert_eq!(check["base"]["failed"], 0, "{}", out.raw);
+    assert_eq!(names(&check["new_failing"]), ["fails"]);
+    assert_eq!(names(&check["added"]), ["passes"]);
+    assert_eq!(names(&check["still_failing"]), [] as [&str; 0]);
+    assert_eq!(codes(&out), ["new-tests-fail"]);
+}
+
+#[test]
+fn where_a_copy_cannot_stand_for_the_base_that_is_said_and_nothing_is_answered() {
+    // The only place for the copy is inside the repository.
+    let repo = first_tests();
+    let inside = repo.root.join("tmp");
+    std::fs::create_dir_all(&inside).unwrap();
+    let out =
+        temsel(&repo, &["--run", UPWARD], &[("TEMSEL_VIEW", "copy"), ("TMPDIR", inside.to_str().unwrap())]);
+    assert_eq!(out.code, 2, "{}", out.raw);
+    assert_eq!(out.json["decision"], Value::Null);
+    assert!(text(&out.json["error"]).contains("is inside this repository"), "{}", out.raw);
+
+    // Above the place for the copy is a file with the name of one that the change adds:
+    // the runner would find it, and run what is neither the base nor the change.
+    let repo = first_tests();
+    let elsewhere = repo.root.parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("tmp")).unwrap();
+    std::fs::write(elsewhere.join("suite.sh"), "echo 'ok 1 - of another project'\necho '1..1'\n").unwrap();
+    let tmp = elsewhere.join("tmp");
+    let env = [("TEMSEL_VIEW", "copy"), ("TMPDIR", tmp.to_str().unwrap())];
+    let out = temsel(&repo, &["--run", UPWARD], &env);
+    assert_eq!(out.code, 2, "{}", out.raw);
+    assert!(text(&out.json["error"]).contains("the change adds a file named suite.sh"), "{}", out.raw);
+
+    // Without that file the same place will do.
+    std::fs::remove_file(elsewhere.join("suite.sh")).unwrap();
+    let out = temsel(&repo, &["--run", UPWARD], &env);
+    assert_eq!(out.code, 1, "{}", out.raw);
+    assert_eq!(names(&out.json["checks"][0]["new_failing"]), ["fails"]);
 }
 
 /// Two libraries with a file of tests each, run a file at a time.

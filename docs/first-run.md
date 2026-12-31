@@ -167,7 +167,10 @@ is shown to the tests in the same place, by an overlay inside a mount
 namespace of their own: your files below, the base's versions of the changed
 files on top. It takes milliseconds, your `.venv`, `target` and
 `node_modules` are in it, and your directory is never written. Elsewhere, or
-where that is not allowed, a copy is made (`clonefile` on macOS).
+where that is not allowed, a copy is made (`clonefile` on macOS), where
+temporary files go (`TMPDIR`) and never inside the repository: there, `npm`,
+`cargo` or `pytest`, which look for their file in the directories above, would
+find the files of your change and run them as the base.
 
 **Every answer is remembered by the tree it was given on.** The same tree is
 never asked twice. The base's answers were usually given when that tree was
@@ -245,6 +248,13 @@ about its result can. It says so in every answer (`"signed": false`).
   look sees a change.
 - **The overlay needs unprivileged user namespaces.** Where the system refuses
   them, the copy is used, which is slow for directories with large build
-  output on file systems that cannot clone.
+  output on file systems that cannot clone, and where `TMPDIR` is on another
+  file system or volume than the repository.
+- **A copy is in another place than your directory** (macOS always). Tests
+  that depend on where the directory is can answer differently there. Two
+  cases are refused with an error instead of an answer: `TMPDIR` inside the
+  repository, and a file above the copy with the name of a file that the
+  change adds (a stray `/tmp/package.json`), which a tool that looks upward
+  would take for the project's. Only files are looked for, not directories.
 - Mutation testing is not part of this. It cannot be fast for a whole
   repository.
