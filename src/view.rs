@@ -7,6 +7,12 @@
 //! which costs milliseconds whatever the size of the directory. Elsewhere, and
 //! where Linux refuses, the directory is copied (cloned where the file system
 //! can) and the files are written into the copy.
+//!
+//! The copy is made outside the repository. Many tools look for their file in
+//! the directories above: `npm` for `package.json`, `cargo` for `Cargo.toml`,
+//! `pytest` for its settings. In a copy below the working directory, where the
+//! copy has no such file because the change brought it, they find the one of
+//! the change, and the changed tests answer as "the tests without the change".
 
 use crate::fork;
 use crate::git::Git;
@@ -41,12 +47,16 @@ impl View {
         restore: &[String],
         remove: &[String],
     ) -> Result<View> {
-        let scratch =
-            store.tmp().join(format!("view-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        let _ = fs::remove_dir_all(&scratch);
-        fs::create_dir_all(&scratch)?;
         let wish = std::env::var("TEMSEL_VIEW").unwrap_or_default();
         if wish.is_empty() || wish == "overlay" {
+            // What is laid over the directory may lie in the repository: the command runs in the directory itself.
+            let scratch = store.tmp().join(format!(
+                "view-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&scratch);
+            fs::create_dir_all(&scratch)?;
             match overlay(store, root, tree, restore, remove, &scratch) {
                 Ok(over) => {
                     return Ok(View {
@@ -60,12 +70,10 @@ impl View {
                     clear(&scratch);
                     return Err(error.context("TEMSEL_VIEW=overlay"));
                 }
-                Err(_) => {
-                    clear(&scratch);
-                    fs::create_dir_all(&scratch)?;
-                }
+                Err(_) => clear(&scratch),
             }
         }
+        let scratch = outside(root, remove)?;
         let made = copy(store, root, tree, restore, remove, &scratch);
         match made {
             Ok(method) => Ok(View { dir: scratch.join("copy"), over: None, method, scratch }),
@@ -75,6 +83,72 @@ impl View {
             }
         }
     }
+}
+
+/// A new directory for a copy of `root`, which will be without `remove`, where
+/// no tool that looks in the directories above finds a file of the change: not
+/// in the repository, and with no file above it that has the name of one that
+/// is taken away. Where there is no such place, that is said. An answer about
+/// tests that were not the base's would be worse than none.
+fn outside(root: &Path, remove: &[String]) -> Result<PathBuf> {
+    let place = std::env::temp_dir();
+    let place = place
+        .canonicalize()
+        .with_context(|| format!("no directory for temporary files at {}", place.display()))?;
+    let root = root.canonicalize()?;
+    if place.starts_with(&root) {
+        bail!(
+            "the directory for temporary files, {}, is inside this repository, and a copy of the \
+             repository made there cannot stand for it without the change: a tool that looks in \
+             the directories above would find the changed files. Set TMPDIR to a directory outside {}",
+            place.display(),
+            root.display()
+        );
+    }
+    // The directories that are above the working directory too are above it whatever is run.
+    let names: BTreeSet<&str> = remove.iter().filter_map(|path| path.rsplit('/').next()).collect();
+    for above in place.ancestors().filter(|above| !root.starts_with(above)) {
+        for name in &names {
+            let other = above.join(name);
+            if fs::metadata(&other).is_ok_and(|meta| !meta.is_dir()) {
+                bail!(
+                    "the change adds a file named {name}, and {} is above where the copy of this \
+                     repository without the change would be: a tool that looks for {name} in the \
+                     directories above would find that one, and what it ran would not be the tests \
+                     without the change. Set TMPDIR to another directory, or take that file away",
+                    other.display()
+                );
+            }
+        }
+    }
+    for _ in 0..64 {
+        let dir = place.join(format!(
+            "temsel-view-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            // Left by a run that was killed, or not ours: another name.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(anyhow::Error::new(error).context(format!("no directory at {}", dir.display())));
+            }
+        }
+    }
+    bail!("no free name for a directory in {}", place.display())
+}
+
+/// Makes a directory that only its owner can open: where temporary files go,
+/// others can look, and the copy holds every file of the working directory.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
 }
 
 impl Drop for View {
