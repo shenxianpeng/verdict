@@ -186,13 +186,19 @@ next: temsel merge a56978fcc457 b908609b3e71 da84159506d3 f2830c55ae58 d444085af
 
 ## 开始使用
 
-Temsel 是一个程序。需要 git；构建需要 Rust 1.85 或更新。
+Temsel 是一个程序，需要 git。在 macOS 和 Linux 上：
 
 ```console
-$ cargo install --git https://github.com/temsel/temsel
+$ curl -LsSf https://raw.githubusercontent.com/temsel/temsel/main/install.sh | sh
 $ cd your-repository
 $ temsel               # 什么都不用配置：我的改动对测试做了什么？
 ```
+
+这个脚本从[最新的发布](https://github.com/temsel/temsel/releases/latest)里取出适合你系统的程序
+（Apple 芯片或 Intel 的 Mac；x86_64 或 ARM 的 Linux），用发布里的 SHA-256 核对，
+然后放到 `~/.local/bin`（`TEMSEL_INSTALL` 指定别的位置，`TEMSEL_VERSION` 指定别的版本）。
+再运行一次就是更新。有 Rust 1.85 或更新的话，
+`cargo install --git https://github.com/temsel/temsel` 从源码构建出同一个程序。
 
 第一眼只需要这些。要让不是作者的人来判决：
 

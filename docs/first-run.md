@@ -1,6 +1,7 @@
 # One command
 
 ```console
+$ curl -LsSf https://raw.githubusercontent.com/temsel/temsel/main/install.sh | sh
 $ cd any-repository
 $ temsel
 ```

@@ -1,0 +1,140 @@
+# Ready programs for `install.sh`.
+#
+# A push to main whose version in Cargo.toml has no release yet makes that
+# release: v<version>, with one program for each system. So a release is made
+# by changing the version, and by nothing else.
+#
+# A pull request that touches the release itself builds and tries all of it,
+# and publishes nothing.
+name: release
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - install.sh
+      - Cargo.toml
+      - Cargo.lock
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      publish: ${{ steps.read.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          publish=false
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ -z "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then
+            publish=true
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "version $version, publish: $publish"
+
+  build:
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.publish == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linked statically: one program for every Linux, whatever its libc.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.version.outputs.version }}
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - run: rustup target add "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Pack
+        run: |
+          mkdir -p dist pack
+          cp "target/$TARGET/release/temsel" LICENSE README.md pack/
+          tar -czf "dist/temsel-$TARGET.tar.gz" -C pack temsel LICENSE README.md
+          cd dist
+          if command -v sha256sum >/dev/null; then
+            sha256sum "temsel-$TARGET.tar.gz" > "temsel-$TARGET.tar.gz.sha256"
+          else
+            shasum -a 256 "temsel-$TARGET.tar.gz" > "temsel-$TARGET.tar.gz.sha256"
+          fi
+          cat "temsel-$TARGET.tar.gz.sha256"
+      - name: Install it the way a user does, and use it
+        run: |
+          # An Intel program on an Apple chip runs only where Rosetta is.
+          if [ "$TARGET" = x86_64-apple-darwin ] && [ "$(uname -m)" = arm64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "no Rosetta here: built, not run"
+            exit 0
+          fi
+          (cd dist && python3 -m http.server 8765 >/dev/null 2>&1 &)
+          sleep 2
+          TEMSEL_TARGET="$TARGET" TEMSEL_DOWNLOAD=http://127.0.0.1:8765 TEMSEL_INSTALL="$RUNNER_TEMP/bin" sh install.sh
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          test "$(temsel --version)" = "temsel $VERSION"
+
+          # A repository that never heard of Temsel, and a change that breaks its test.
+          repo="$RUNNER_TEMP/repo"
+          mkdir -p "$repo" && cd "$repo"
+          git init -q -b main .
+          printf 'three\n' > word
+          printf 'test:\n\t@if [ "$$(cat word)" = three ]; then echo "ok 1 - three"; else echo "not ok 1 - three"; fi; echo "1..1"; test "$$(cat word)" = three\n' > Makefile
+          git add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -q -m base
+          temsel --text
+          printf 'four\n' > word
+          code=0
+          temsel --text || code=$?
+          test "$code" = 1
+          git status --porcelain --ignored
+          test "$(git status --porcelain --ignored)" = " M word"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: temsel-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          ls -l dist
+          cp install.sh dist/
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Temsel $VERSION" \
+            --generate-notes
