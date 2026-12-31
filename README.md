@@ -206,13 +206,20 @@ top of the first.
 
 ## Start
 
-Temsel is one program. It needs git, and Rust 1.85 or newer to build.
+Temsel is one program, and it needs git. On macOS and Linux:
 
 ```console
-$ cargo install --git https://github.com/temsel/temsel
+$ curl -LsSf https://raw.githubusercontent.com/temsel/temsel/main/install.sh | sh
 $ cd your-repository
 $ temsel               # nothing to set up: what does my change do to the tests?
 ```
+
+The script takes the program for your system (Apple silicon or Intel; x86_64
+or ARM Linux) from the [latest release](https://github.com/temsel/temsel/releases/latest),
+checks it against the release's SHA-256, and puts it in `~/.local/bin`
+(`TEMSEL_INSTALL` names another place, `TEMSEL_VERSION` another release). Run
+it again to update. With Rust 1.85 or newer, `cargo install --git
+https://github.com/temsel/temsel` builds the same program from source.
 
 That is all for the first look. For verdicts by someone who is not the author:
 
