@@ -12,6 +12,5 @@ jobs:
   temsel:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      # A branch until the action has its first tag; then `temsel/action@v1`.
-      - uses: temsel/action@claude/project-thread-4wo7t6
+      - uses: actions/checkout@v6
+      - uses: temsel/action@v1
