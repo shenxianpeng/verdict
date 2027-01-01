@@ -1,6 +1,6 @@
 [package]
 name = "temsel"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Continuous verification for coding agents: claims with evidence, judged by someone other than the author"
 license = "Apache-2.0"

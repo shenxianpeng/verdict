@@ -22,10 +22,12 @@ with exit code 0 (fine), 1 (your change breaks a test), 4 (a person should
 look) or 3 (Temsel could not tell how tests are run: `temsel --run 'COMMAND'`).
 It compares your working tree with where your branch left the main branch.
 `broke` are tests you broke; each has `file`, `line`, `message` and `repro`.
-`weakened` are tests you changed, deleted or skipped that, as they were, fail
+`weakened` are tests you changed, renamed, removed or skipped that, as they were, fail
 on your code: either take the change to the test back, or say plainly why the
 new expectation is right. `unread` are changed files of code that no test
-opened. This is your own look and nobody else's verdict. Every key:
+opened. `decision` is `null` when nothing differs, or when no test reads what
+you changed: then the tests say nothing about it, and that is not an `ALLOW`.
+This is your own look and nobody else's verdict. Every key:
 [first-run.md](first-run.md).
 
 ## The loop

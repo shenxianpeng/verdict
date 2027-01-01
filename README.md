@@ -45,7 +45,7 @@ BROKE     1 test passes on origin/main and fails with the change
     tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit  tests/util_test.py:1591
       AssertionError: assert '5MB' == '5 MB'
       see it: .venv/bin/python -m pytest -q tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit
-WEAKENED  4 tests were changed, deleted or skipped, and as origin/main has them would fail on the changed code
+WEAKENED  4 tests were changed, renamed, removed or skipped, and as origin/main has them would fail on the changed code
     tests/engine_test.py::TestFilesValidator::test_a_file_touched_twice_is_one_offender  (changed)
       AssertionError: assert 'big.bin (5MB)' == 'big.bin (5 MB)'
     …
@@ -57,7 +57,7 @@ BLOCK: 1 test passes on origin/main and fails with the change (and 1 more above)
 
 No `temsel.toml`, no key, no baseline. Temsel finds how the repository runs
 its tests, runs them on your change and on the branch you left, and says
-which results changed, which tests were deleted or weakened, and which changed
+which results changed, which tests are gone or were weakened, and which changed
 files no test opened: `ALLOW`, `REVIEW` or `BLOCK`, as text for you and as
 JSON for an agent. Your working directory is not written to. After the first
 run a small change takes seconds, because only the test files that read what

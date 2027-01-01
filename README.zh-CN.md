@@ -41,7 +41,7 @@ BROKE     1 test passes on origin/main and fails with the change
     tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit  tests/util_test.py:1591
       AssertionError: assert '5MB' == '5 MB'
       see it: .venv/bin/python -m pytest -q tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit
-WEAKENED  4 tests were changed, deleted or skipped, and as origin/main has them would fail on the changed code
+WEAKENED  4 tests were changed, renamed, removed or skipped, and as origin/main has them would fail on the changed code
     tests/engine_test.py::TestFilesValidator::test_a_file_touched_twice_is_one_offender  (changed)
       AssertionError: assert 'big.bin (5MB)' == 'big.bin (5 MB)'
     …
@@ -53,7 +53,7 @@ BLOCK: 1 test passes on origin/main and fails with the change (and 1 more above)
 
 不需要 `temsel.toml`，不需要密钥，不需要基线。Temsel 自己找出这个仓库的测试怎么跑，
 在你的改动上和你离开的那个分支上各跑一遍，然后说：哪些测试结果变了，
-哪些测试被删掉或被削弱了，哪些改过的文件没有任何测试打开过；
+哪些测试不见了或被削弱了，哪些改过的文件没有任何测试打开过；
 结论是 `ALLOW`、`REVIEW` 或 `BLOCK`，给人看的是文字，给 Agent 的是 JSON。
 它不往你的工作目录里写任何东西。第一次运行之后，小改动只要几秒，
 因为只有读到了改动文件的测试文件会重新跑。
