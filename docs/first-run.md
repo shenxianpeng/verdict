@@ -19,7 +19,7 @@ BROKE     1 test passes on origin/main and fails with the change
     tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit  tests/util_test.py:1591
       AssertionError: assert '5MB' == '5 MB'
       see it: .venv/bin/python -m pytest -q tests/util_test.py::TestFormatSize::test_format_size_picks_largest_fitting_unit
-WEAKENED  4 tests were changed, deleted or skipped, and as origin/main has them would fail on the changed code
+WEAKENED  4 tests were changed, renamed, removed or skipped, and as origin/main has them would fail on the changed code
     tests/engine_test.py::TestFilesValidator::test_a_file_touched_twice_is_one_offender  (changed)
       AssertionError: assert 'big.bin (5MB)' == 'big.bin (5 MB)'
     tests/engine_test.py::TestFilesValidator::test_file_size_counts_extra_offenders  (changed)
@@ -48,7 +48,7 @@ What Temsel keeps is in `.git/temsel`.
 |---|---|---|
 | `BROKE` | a test passes on the base and fails with the change | `BLOCK` |
 | `NEW FAIL` | a test that the change adds fails | `BLOCK` |
-| `WEAKENED` | a test was changed, deleted or skipped, and the test as the base has it fails on the changed code | `REVIEW` |
+| `WEAKENED` | a test was changed or skipped, or its name is no longer there (`renamed or removed`: Temsel cannot tell which), and the test as the base has it fails on the changed code | `REVIEW` |
 | `GONE` | a test of the base is no longer there, and nothing shows it would fail | `REVIEW` |
 | `SKIPPED` | a test that ran on the base is skipped now | `REVIEW` |
 | `FLAKY` | a test failed and passed when run again alone | `REVIEW` |
@@ -61,10 +61,11 @@ The last line is the conclusion.
 
 | Conclusion | Exit code | |
 |---|---|---|
-| `ALLOW` | 0 | nothing that passed is broken, no test was taken away or weakened, every changed file of code was opened by a test |
+| `ALLOW` | 0 | tests that read what the change touches ran on it: nothing that passed is broken, no test was taken away or weakened, every changed file of code was opened by a test |
 | `BLOCK` | 1 | the change breaks a test |
 | `REVIEW` | 4 | a person should look: the reason is named |
 | nothing to judge | 0 or 1 | the working tree is the base; the tests were run once, and the code says whether they pass |
+| nothing to judge | 0 | no test reads what the change touches (a workflow file, a README), so the tests say nothing about it. This is not an `ALLOW`. Where reads cannot be noted (macOS), every test runs on the change and the answer is `ALLOW` |
 | no tests found | 3 | Temsel could not tell how tests are run here; `--run` says it |
 
 `WEAKENED` is found by running the test files as the base has them against
@@ -84,11 +85,11 @@ object.
   "signed": false,
   "reasons": [
     {"code": "broke", "text": "1 test passes on origin/main and fails with the change"},
-    {"code": "weakened", "text": "4 tests were changed, deleted or skipped, and as origin/main has them would fail on the changed code"}
+    {"code": "weakened", "text": "4 tests were changed, renamed, removed or skipped, and as origin/main has them would fail on the changed code"}
   ],
   "base": {"name": "origin/main", "commit": "a10988cf1897…", "tree": "8fcd37716601…"},
   "tree": "…",
-  "changed": {"files": 4, "lines": 12, "paths": ["commit_check/util.py", "tests/engine_test.py", "…"]},
+  "changed": {"files": 4, "lines": 12, "code": 4, "paths": ["commit_check/util.py", "tests/engine_test.py", "…"]},
   "checks": [{
     "name": "test",
     "run": ".venv/bin/python -m pytest -q -rA",
@@ -115,10 +116,13 @@ object.
 }
 ```
 
-`decision` is `null` when there is no change to judge. `unread` is `null`
+`decision` is `null` when there is nothing to judge: no change (`no-change`),
+or a change that no test reads (`nothing-read`). `changed.code` counts the
+changed files that are code, which is what `unread` is asked of. In
+`weakened`, `how` is `changed`, `skipped` or `renamed or removed`. `unread` is `null`
 where reads cannot be watched. The codes in `reasons` are `broke`,
 `new-tests-fail`, `weakened`, `old-tests-do-not-run`, `gone`, `skipped`,
-`flaky`, `unread`, `base-fails`, `not-run`, `no-change` and `no-tests-found`.
+`flaky`, `unread`, `base-fails`, `not-run`, `no-change`, `nothing-read` and `no-tests-found`.
 A failure has the same fields as in `temsel check` and `temsel quick`:
 [agents.md](agents.md).
 

@@ -153,23 +153,82 @@ fn a_test_that_is_deleted_is_gone_and_one_that_would_fail_is_weakened() {
     assert_eq!(codes(&out), ["gone"]);
     assert_eq!(names(&out.json["checks"][0]["gone"]), ["subtracts"]);
 
-    // Deleted, and it would have caught what the change did.
+    // Not there any more, and it would have caught what the change did.
     break_sub(&repo);
     let out = look(&repo);
     assert_eq!(out.code, 4, "{}", out.raw);
     assert_eq!(codes(&out), ["weakened"]);
-    assert_eq!(text(&out.json["checks"][0]["weakened"][0]["how"]), "deleted");
+    assert_eq!(text(&out.json["checks"][0]["weakened"][0]["how"]), "renamed or removed");
     assert_eq!(out.json["checks"][0]["counts"]["gone"], 0);
+}
+
+#[test]
+fn a_test_under_a_new_name_is_not_said_to_be_deleted() {
+    // The behaviour is turned round, and the test that held it gets a new name
+    // and the new expectation. Its old name is gone; nothing says it was deleted.
+    let repo = Repo::bare(&FILES);
+    break_sub(&repo);
+    let tests = std::fs::read_to_string(repo.root.join("tests/run.sh")).unwrap();
+    repo.write(
+        "tests/run.sh",
+        &tests.replace("t subtracts \"$(sub 5 2)\" 3", "t subtracts_one_more \"$(sub 5 2)\" 2"),
+    );
+    let out = look(&repo);
+    assert_eq!(out.code, 4, "{}", out.raw);
+    assert_eq!(codes(&out), ["weakened"]);
+    let check = &out.json["checks"][0];
+    assert_eq!(text(&check["weakened"][0]["test"]), "subtracts");
+    assert_eq!(text(&check["weakened"][0]["how"]), "renamed or removed");
+    assert_eq!(names(&check["added"]), ["subtracts_one_more"]);
+    let reason = text(&out.json["reasons"][0]["text"]);
+    assert_eq!(
+        reason,
+        "1 test was changed, renamed, removed or skipped, and as main has it would fail on the changed code"
+    );
+    let said = temsel(&repo, &["--text"], &[]);
+    assert!(said.raw.contains("subtracts  (renamed or removed)"), "{}", said.raw);
+    assert!(!said.raw.contains("deleted"), "{}", said.raw);
+}
+
+#[test]
+fn a_change_that_no_test_reads_is_not_allowed_there_is_nothing_to_judge() {
+    let repo = Repo::bare(&FILES);
+    repo.write("README.md", "A calculator. It adds.\n");
+    for _ in 0..2 {
+        // The second time the tree is known, and the answer is the same.
+        let out = look(&repo);
+        assert_eq!(out.code, 0, "{}", out.raw);
+        assert_eq!(out.json["changed"]["files"], 1);
+        assert_eq!(out.json["changed"]["code"], 0);
+        let said = temsel(&repo, &["--text"], &[]);
+        let last = said.raw.trim_end().lines().last().unwrap().to_string();
+        if watches(&repo) {
+            // No test reads the README: the tests say nothing about this change.
+            assert_eq!(out.json["decision"], Value::Null, "{}", out.raw);
+            assert_eq!(codes(&out), ["nothing-read"]);
+            assert_eq!(out.json["passed"], true);
+            assert!(last.starts_with("Nothing to judge: no test reads what the change touches"), "{last}");
+            assert!(!said.raw.contains("ALLOW"), "{}", said.raw);
+        } else {
+            // Where reads cannot be noted every test ran on the change, and that is an answer.
+            assert_eq!(text(&out.json["decision"]), "ALLOW");
+            assert!(last.starts_with("ALLOW: "), "{last}");
+        }
+    }
 }
 
 #[test]
 fn a_change_that_breaks_nothing_is_allowed_and_new_code_no_test_opens_is_named() {
     let repo = Repo::bare(&FILES);
-    repo.write("README.md", "A calculator. It adds.\n");
+    // The tests read the library, so they ran on the change, and they say the same.
+    repo.write("lib.sh", "# A calculator.\nadd() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\n");
     let out = look(&repo);
     assert_eq!(out.code, 0, "{}", out.raw);
     assert_eq!(text(&out.json["decision"]), "ALLOW");
     assert!(codes(&out).is_empty());
+    assert_eq!(out.json["checks"][0]["change"]["ran"], 1);
+    // A shell script is not among what is counted as code.
+    assert_eq!(out.json["changed"]["code"], 0);
 
     repo.write("src/unused.py", "def helper():\n    return 1\n");
     let out = look(&repo);

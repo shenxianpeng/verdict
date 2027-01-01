@@ -868,7 +868,9 @@ struct Compared {
     gone: Vec<String>,
     /// Ran before, and are passed over now.
     skipped: Vec<String>,
-    /// Tests that the change edited, deleted or skipped and that, as they were, fail on the changed code.
+    /// Tests that the change edited, skipped, or left without their name, and
+    /// that, as they were, fail on the changed code. A name that is gone says
+    /// only that: the test may have been taken away, or have a new name.
     weakened: Vec<(String, &'static str, Failure, String)>,
     /// Fail with and without the change.
     still_failing: Vec<String>,
@@ -979,7 +981,7 @@ fn compare(base: &Map, change: &Map, old: Option<&BTreeMap<String, Part>>) -> Co
         let mut weakened = Vec::new();
         c.gone.retain(|name| match fails_as_it_was(name) {
             Some((failure, part)) => {
-                weakened.push((name.clone(), "deleted", failure, part));
+                weakened.push((name.clone(), "renamed or removed", failure, part));
                 false
             }
             None => true,
@@ -1088,6 +1090,8 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
     let mut reads: HashSet<String> = HashSet::new();
     let mut looks: HashSet<String> = HashSet::new();
     let mut all_passed = true;
+    // Whether any test depends on a file that the change touches.
+    let mut read_by_a_test = false;
     let on = &base.name;
 
     for check in &found.checks {
@@ -1102,6 +1106,10 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
             look.map(check, &tree, split, Some(&base_map), "on the change")?
         };
         reads_known &= !change.parts.is_empty() && change.parts.values().all(|part| part.watched);
+        // Asked of what the tests read on the base, and not of what was run now:
+        // a tree that is known is not run again, and says the same.
+        read_by_a_test |= !changed.is_empty()
+            && !look.reached(&base_map, &tree, &look.parts(check, &tree, split)?)?.is_empty();
         for part in change.parts.values() {
             reads.extend(part.reads.iter().map(|at| change.paths[*at as usize].clone()));
             looks.extend(part.looks.iter().map(|at| change.paths[*at as usize].clone()));
@@ -1181,7 +1189,7 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
         }
         if !c.weakened.is_empty() {
             let text = format!(
-                "{} changed, deleted or skipped, and as {on} has {} would fail on the changed code",
+                "{} changed, renamed, removed or skipped, and as {on} has {} would fail on the changed code",
                 plural(c.weakened.len(), "test was", "tests were"),
                 if c.weakened.len() == 1 { "it" } else { "them" }
             );
@@ -1348,11 +1356,13 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
     let commands = found.checks.iter().map(|c| format!("`{}`", c.run)).collect::<Vec<_>>().join(", ");
     let mut text = format!("temsel: {commands} (from {})\n", found.from);
     let paths: Vec<&String> = changed.iter().map(|(_, path)| path).take(MOST).collect();
+    // What "every changed file of code was opened by a test" is said of.
+    let code_files = changed.iter().filter(|(status, path)| *status != 'D' && detect::is_code(path)).count();
     let mut value = json!({
         "look": FORM, "signed": false, "ms": ms,
         "base": {"name": base.name, "commit": base.commit, "tree": base.tree},
         "tree": tree,
-        "changed": {"files": changed.len(), "lines": lines, "paths": paths},
+        "changed": {"files": changed.len(), "lines": lines, "code": code_files, "paths": paths},
         "checks": checks,
         "unread": if reads_known { json!(unread.iter().take(MOST).collect::<Vec<_>>()) } else { Value::Null },
         "note": "Not signed, and run where the change was made: the author's own look, not a verdict. \
@@ -1378,6 +1388,17 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
         plural(lines as usize, "line", "lines"),
     ));
     text.push_str(&body);
+    read_by_a_test |= changed.iter().any(|(_, path)| reads.contains(path));
+    if decision == Decision::Allow && !read_by_a_test {
+        // The tests say the same as on the base because none of them depends on
+        // what changed. That is no finding about the change, and no ALLOW.
+        let why = "no test reads what the change touches, so the tests say nothing about it";
+        text.push_str(&format!("\nNothing to judge: {why}.  ({})", seconds(ms)));
+        value["decision"] = Value::Null;
+        value["reasons"] = json!([{"code": "nothing-read", "text": why}]);
+        value["passed"] = json!(all_passed);
+        return Ok(Answer { json: value, text, code: 0 });
+    }
     let word = match decision {
         Decision::Allow => "ALLOW",
         Decision::Review => "REVIEW",
