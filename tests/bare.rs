@@ -435,6 +435,231 @@ fn only_the_files_of_tests_that_read_what_changed_are_run_again() {
     assert_eq!(names(&out.json["checks"][0]["gone"]), ["tests/add.t::adds"]);
 }
 
+/// The same files with the libraries under a name that ends as code does. They
+/// are shell still. Where reads cannot be noted, the ending is all that says
+/// that a test can depend on them.
+fn as_code(files: &[(&str, &str)]) -> Repo {
+    let named: Vec<(String, String)> =
+        files.iter().map(|(path, text)| (path.replace("lib", "src"), text.replace("lib", "src"))).collect();
+    let named: Vec<(String, String)> = named
+        .into_iter()
+        .map(|(path, text)| match path.starts_with("src") {
+            true => (path.replace(".sh", ".rb"), text),
+            false => (
+                path,
+                text.replace("src.sh", "src.rb").replace("add.sh", "add.rb").replace("sub.sh", "sub.rb"),
+            ),
+        })
+        .collect();
+    Repo::bare(&named.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect::<Vec<_>>())
+}
+
+fn read(repo: &Repo, path: &str) -> String {
+    std::fs::read_to_string(repo.root.join(path)).unwrap()
+}
+
+fn add_test(repo: &Repo, line: &str) {
+    let tests = read(repo, "tests/run.sh");
+    repo.write("tests/run.sh", &tests.replace("echo \"1..$n\"", &format!("{line}\necho \"1..$n\"")));
+}
+
+/// `mul` is new in the library, and a test of it is new in the tests.
+fn add_mul(repo: &Repo, library: &str) {
+    repo.write(library, &format!("{}mul() {{ echo $(($1 * $2)); }}\n", read(repo, library)));
+    add_test(repo, "t multiplies \"$(mul 2 3)\" 6");
+}
+
+#[test]
+fn a_new_test_that_fails_without_the_rest_of_the_change_shows_what_makes_it_pass() {
+    let repo = as_code(&FILES);
+    add_mul(&repo, "src.rb");
+    for _ in 0..2 {
+        // The second time the answer is known, and it is the same.
+        let out = look(&repo);
+        assert_eq!(out.code, 0, "{}", out.raw);
+        assert_eq!(text(&out.json["decision"]), "ALLOW");
+        let check = &out.json["checks"][0];
+        assert_eq!(names(&check["added"]), ["multiplies"]);
+        let without = &check["without_change"];
+        assert_eq!(names(&without["fail"]), ["multiplies"], "{}", out.raw);
+        assert_eq!(without["fail"][0]["new"], true);
+        assert_eq!(text(&without["fail"][0]["message"]), "got , want 6");
+        assert_eq!(without["counts"], serde_json::json!({"fail": 1, "pass": 0, "not_run": 0}));
+        let said = temsel(&repo, &["--text"], &[]);
+        assert!(
+            said.raw.contains("proof     1 test that the change adds or edits fails without the rest of it"),
+            "{}",
+            said.raw
+        );
+        assert!(!said.raw.contains("NO PROOF"), "{}", said.raw);
+    }
+    // The working directory still holds the change, all of it.
+    assert_eq!(repo.git(&["status", "--porcelain"]), "M src.rb\n M tests/run.sh");
+}
+
+#[test]
+fn a_new_test_that_passes_without_the_rest_of_the_change_proves_nothing_about_it() {
+    let repo = as_code(&FILES);
+    // `sub` is written another way, and the test that comes with it is about `add`.
+    repo.write("src.rb", "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 + -$2)); }\n");
+    add_test(&repo, "t adds_again \"$(add 2 2)\" 4");
+    let out = look(&repo);
+    assert_eq!(out.code, 4, "{}", out.raw);
+    assert_eq!(text(&out.json["decision"]), "REVIEW");
+    assert_eq!(codes(&out), ["new-tests-pass-without-change"]);
+    let without = &out.json["checks"][0]["without_change"];
+    assert_eq!(names(&without["pass"]), ["adds_again"]);
+    assert_eq!(without["counts"], serde_json::json!({"fail": 0, "pass": 1, "not_run": 0}));
+    let said = temsel(&repo, &["--text"], &[]);
+    assert!(
+        said.raw.contains(
+            "NO PROOF  1 new test passes without the rest of the change too, and no test fails without it, so the tests do not show that the change does anything"
+        ),
+        "{}",
+        said.raw
+    );
+
+    // Beside a test that needs the change it is one more test: said, and nobody is asked to look.
+    add_mul(&repo, "src.rb");
+    let out = look(&repo);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    assert_eq!(text(&out.json["decision"]), "ALLOW");
+    let without = &out.json["checks"][0]["without_change"];
+    assert_eq!(names(&without["pass"]), ["adds_again"]);
+    assert_eq!(names(&without["fail"]), ["multiplies"]);
+    let said = temsel(&repo, &["--text"], &[]);
+    assert!(!said.raw.contains("NO PROOF"), "{}", said.raw);
+    assert!(said.raw.contains("proof     1 test that"), "{}", said.raw);
+    assert!(
+        said.raw.contains("note      1 new test passes without the rest of the change too\n    adds_again\n"),
+        "{}",
+        said.raw
+    );
+}
+
+#[test]
+fn a_test_edited_to_ask_for_what_the_change_brings_fails_without_the_rest_of_it() {
+    let repo = as_code(&FILES);
+    // `add` learns to take a third number, and the test of `add` is edited to ask for it.
+    repo.write("src.rb", "add() { echo $(($1 + $2 + ${3:-0})); }\nsub() { echo $(($1 - $2)); }\n");
+    let tests = read(&repo, "tests/run.sh");
+    repo.write("tests/run.sh", &tests.replace("t adds \"$(add 1 2)\" 3", "t adds \"$(add 1 2 3)\" 6"));
+    let out = look(&repo);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    assert!(codes(&out).is_empty(), "{}", out.raw);
+    let without = &out.json["checks"][0]["without_change"];
+    assert_eq!(names(&without["fail"]), ["adds"]);
+    assert_eq!(without["fail"][0]["new"], false);
+    assert_eq!(text(&without["fail"][0]["message"]), "got 3, want 6");
+}
+
+#[test]
+fn a_test_that_the_change_fixes_is_what_shows_the_change_and_new_tests_need_not() {
+    // `sub` is wrong on main, and its test fails there.
+    let repo = as_code(&FILES);
+    repo.write("src.rb", "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2 - 1)); }\n");
+    repo.commit("sub is wrong");
+    repo.write("src.rb", "add() { echo $(($1 + $2)); }\nsub() { echo $(($1 - $2)); }\n");
+    add_test(&repo, "t adds_again \"$(add 2 2)\" 4");
+    let out = look(&repo);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    assert_eq!(text(&out.json["decision"]), "ALLOW");
+    let check = &out.json["checks"][0];
+    assert_eq!(names(&check["fixed"]), ["subtracts"]);
+    assert_eq!(names(&check["without_change"]["pass"]), ["adds_again"]);
+}
+
+#[test]
+fn tests_with_nothing_beside_them_that_a_test_can_depend_on_are_not_asked() {
+    // Only tests: there is no rest of the change to take away.
+    let repo = as_code(&FILES);
+    add_test(&repo, "t adds_again \"$(add 2 2)\" 4");
+    let out = look(&repo);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    assert_eq!(names(&out.json["checks"][0]["added"]), ["adds_again"]);
+    assert_eq!(out.json["checks"][0]["without_change"], Value::Null);
+    // Tests and a README: no test reads the README, so without it they say the same.
+    repo.write("README.md", "A calculator. It adds twice.\n");
+    let out = look(&repo);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    assert_eq!(out.json["checks"][0]["without_change"], Value::Null);
+    assert!(codes(&out).is_empty(), "{}", out.raw);
+
+    // A library that is not code by its name is asked about where its being read was noted.
+    let repo = Repo::bare(&FILES);
+    add_mul(&repo, "lib.sh");
+    let out = look(&repo);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    let without = &out.json["checks"][0]["without_change"];
+    if watches(&repo) {
+        assert_eq!(names(&without["fail"]), ["multiplies"], "{}", out.raw);
+    } else {
+        assert_eq!(*without, Value::Null);
+    }
+}
+
+#[test]
+fn only_the_files_of_tests_that_the_change_wrote_are_run_without_the_rest_of_it() {
+    let repo = as_code(&SPLIT);
+    // A fix of nothing in `sub`, with a test of it in the file of tests that is there.
+    repo.write("src/sub.rb", "sub() { echo $(($1 + -$2)); }\n");
+    let tests = read(&repo, "tests/sub.t");
+    repo.write("tests/sub.t", &format!("{tests}t tests/sub.t::subtracts_more \"$(sub 9 2)\" 7\n"));
+    // A new library with a new file of tests, which cannot even start without it.
+    repo.write("src/mul.rb", "mul() { echo $(($1 * $2)); }\n");
+    repo.write("tests/mul.t", ". ./src/mul.rb\nt tests/mul.t::multiplies \"$(mul 2 3)\" 6\n");
+    let out = look(&repo);
+    let without = &out.json["checks"][0]["without_change"];
+    assert_eq!(without["parts"], 2, "{}", out.raw);
+    assert_eq!(names(&without["pass"]), ["tests/sub.t::subtracts_more"]);
+    assert_eq!(names(&without["not_run"]), ["tests/mul.t::multiplies"]);
+    assert_eq!(names(&without["fail"]), Vec::<&str>::new());
+    // One new test is known not to need the change. Of the other nothing is known,
+    // so nothing is said of "the new tests", and nobody is asked to look.
+    assert_eq!(out.code, 0, "{}", out.raw);
+    assert!(codes(&out).is_empty(), "{}", out.raw);
+    let said = temsel(&repo, &["--text"], &[]);
+    assert!(
+        said.raw.contains("note      1 new test does not run without the rest of the change"),
+        "{}",
+        said.raw
+    );
+    assert!(!said.raw.contains("NO PROOF"), "{}", said.raw);
+
+    // Without the new library and its tests, every new test passes without the change.
+    std::fs::remove_file(repo.root.join("src/mul.rb")).unwrap();
+    std::fs::remove_file(repo.root.join("tests/mul.t")).unwrap();
+    repo.write(
+        "tests/sub.t",
+        &format!(
+            "{tests}t tests/sub.t::subtracts_more \"$(sub 9 2)\" 7\nt tests/sub.t::subtracts_none \"$(sub 9 0)\" 9\n"
+        ),
+    );
+    let out = look(&repo);
+    assert_eq!(out.code, 4, "{}", out.raw);
+    assert_eq!(codes(&out), ["new-tests-pass-without-change"]);
+    assert_eq!(out.json["checks"][0]["without_change"]["parts"], 1);
+    assert_eq!(
+        text(&out.json["reasons"][0]["text"]),
+        "2 new tests pass without the rest of the change too, and no test fails without it, so the tests do not show that the change does anything"
+    );
+}
+
+#[test]
+fn the_tests_of_the_change_on_a_copy_without_the_rest_of_it_answer_the_same() {
+    let repo = as_code(&FILES);
+    add_mul(&repo, "src.rb");
+    add_test(&repo, "t adds_again \"$(add 2 2)\" 4");
+    let tmp = repo.root.parent().unwrap().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let out = temsel(&repo, &[], &[("TEMSEL_VIEW", "copy"), ("TMPDIR", tmp.to_str().unwrap())]);
+    assert_eq!(out.code, 0, "{}", out.raw);
+    let without = &out.json["checks"][0]["without_change"];
+    assert_eq!(names(&without["fail"]), ["multiplies"]);
+    assert_eq!(names(&without["pass"]), ["adds_again"]);
+    assert_eq!(std::fs::read_dir(tmp).unwrap().count(), 0);
+}
+
 #[test]
 fn a_build_that_only_asks_how_old_its_source_is_still_depends_on_it() {
     // `make`, `cargo` and their like do not open a source that is older than what was built from it.

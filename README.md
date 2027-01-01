@@ -57,7 +57,8 @@ BLOCK: 1 test passes on origin/main and fails with the change (and 1 more above)
 
 No `temsel.toml`, no key, no baseline. Temsel finds how the repository runs
 its tests, runs them on your change and on the branch you left, and says
-which results changed, which tests are gone or were weakened, and which changed
+which results changed, which tests are gone or were weakened, whether the tests
+that come with the change fail without the rest of it, and which changed
 files no test opened: `ALLOW`, `REVIEW` or `BLOCK`, as text for you and as
 JSON for an agent. Your working directory is not written to. After the first
 run a small change takes seconds, because only the test files that read what

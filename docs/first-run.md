@@ -52,8 +52,10 @@ What Temsel keeps is in `.git/temsel`.
 | `GONE` | a test of the base is no longer there, and nothing shows it would fail | `REVIEW` |
 | `SKIPPED` | a test that ran on the base is skipped now | `REVIEW` |
 | `FLAKY` | a test failed and passed when run again alone | `REVIEW` |
+| `NO PROOF` | the change brings new tests, every one of them passes without the rest of the change too, and no test fails without it | `REVIEW` |
 | `UNREAD` | a changed file of code that no test opened | `REVIEW` |
 | `UNKNOWN`, `NOT RUN` | the tests could not be run, or fail on the base before any test is named | `REVIEW` |
+| `proof` | how many tests that the change adds or edits fail without the rest of it. With the change they pass, so the change is what makes them pass | |
 | `same` | how many tests answer as before; those that fail on the base too are counted apart | |
 | `ran` | how much was really run this time | |
 
@@ -72,6 +74,70 @@ The last line is the conclusion.
 the changed code. So a test that was edited for a good reason (the behaviour
 was meant to change) shows up here too. That is why it is `REVIEW` and not
 `BLOCK`: someone has to say that the new expectation is the right one.
+
+## Do the new tests need the change?
+
+A fix comes with a test. The test passes. That says little: it may pass
+without the fix too. So where a change writes tests and something else that a
+test can depend on, Temsel runs those files of tests once more, as the change
+has them, on the code as the base has it. The rest of the change is taken
+back for that run, and only for it: your directory is not written.
+
+```console
+$ temsel --base HEAD~1
+temsel: `.venv/bin/python -m pytest -q -rA` (from pyproject.toml)
+the change against HEAD~1 (1f81cd352c11): 4 files, 194 lines
+
+proof     9 tests that the change adds or edits fail without the rest of it
+note      4 new tests pass without the rest of the change too
+    tests/util_test.py::TestMessageCommentsGitKeeps::test_cleanup_strip_drops_them_without_the_editor_too
+    tests/util_test.py::TestMessageCommentsGitKeeps::test_the_comment_block_of_an_editor_named_colon_still_goes
+    tests/util_test.py::TestMessageCommentsGitKeeps::test_the_editor_flow_drops_them_as_before
+    tests/util_test.py::TestMessageCommentsGitKeeps::test_the_untouched_template_of_an_editor_named_colon_is_an_empty_message
+same      2538 tests as before · 13 new tests
+
+ALLOW: nothing that passed is broken, no test was taken away or weakened  (114 s)
+```
+
+That is a merged fix of commit-check
+([#808](https://github.com/commit-check/commit-check/pull/808)), with
+everything run afresh. Nine of its thirteen new tests fail without the fix:
+they show the fault. Four pass without it too: they hold what was right
+before and must stay right. Both kinds are good tests, and only the first
+kind says that the fix fixes.
+
+Take the one test that needs the fix out of another merged fix
+([#809](https://github.com/commit-check/commit-check/pull/809)), and the
+tests still pass, all of them:
+
+```console
+NO PROOF  1 new test passes without the rest of the change too, and no test fails without it, so the tests do not show that the change does anything
+    tests/engine_test.py::TestForcePushValidator::test_pushes_in_a_sha256_repository_are_judged_like_any_other
+same      2551 tests as before · 1 new test
+ran       12 of 21 test files; the others read nothing that changed
+
+REVIEW: 1 new test passes without the rest of the change too, and no test fails without it, so the tests do not show that the change does anything  (83 s)
+```
+
+| Without the rest of the change, a test of the change | Is said as |
+|---|---|
+| fails (it is new, or it passed on the base and was edited) | `proof`, counted |
+| passes, and it is new | a `note` with its name; `NO PROOF` when this is so of every new test, and no test fails there |
+| does not run (its file does not load there, or it is passed over), and it is new | a `note`: nothing says whether it needs the change |
+
+`NO PROOF` is said only where nothing speaks against it: every new test
+passes without the rest of the change, none fails there, none is left that
+did not run there, and the change makes no test pass that failed on the base.
+It is `REVIEW`, and not `BLOCK`: a change that is meant to keep everything as
+it was (the same code, written another way) comes with such tests for a good
+reason. Someone has to say that this is what it is.
+
+The most common reason for a test not to run there: its file imports a name
+that the change adds, so the file does not load without the change, and none
+of its tests runs, old or new.
+
+Nothing is asked where the change writes only tests, or where nothing else
+in it is code or read by a test: then there is nothing to take back.
 
 ## For a program
 
@@ -106,6 +172,13 @@ object.
     "weakened": [{"test": "…", "how": "changed", "message": "…", "repro": "…"}],
     "new_failing": [], "gone": [], "skipped": [], "flaky": [],
     "fixed": [], "added": [], "still_failing": [],
+    "without_change": {
+      "parts": 2,
+      "fail": [{"test": "…", "new": true, "file": "…", "line": 12, "message": "…", "repro": "…"}],
+      "pass": ["tests/util_test.py::test_the_editor_flow_drops_them_as_before"],
+      "not_run": [],
+      "counts": {"fail": 9, "pass": 4, "not_run": 0}
+    },
     "counts": {"broke": 1, "weakened": 4, "same": 2533, "…": 0},
     "change": {"tree": "…", "parts": 21, "ran": 14, "passed": 2532, "failed": 5, "skipped": 1, "watched": true, "how": ["overlay"]},
     "base": {"tree": "…", "parts": 21, "ran": 0, "known": true, "passed": 2537, "failed": 0, "skipped": 1}
@@ -119,10 +192,15 @@ object.
 `decision` is `null` when there is nothing to judge: no change (`no-change`),
 or a change that no test reads (`nothing-read`). `changed.code` counts the
 changed files that are code, which is what `unread` is asked of. In
-`weakened`, `how` is `changed`, `skipped` or `renamed or removed`. `unread` is `null`
+`weakened`, `how` is `changed`, `skipped` or `renamed or removed`.
+`without_change` is what the tests of the change say without the rest of it:
+`fail` (each as a failure, with `new`: whether the change brought the test or
+edited it), `pass` and `not_run` (names of new tests), and `parts`, the files
+of tests that were run for it. It is `null` where this was not asked: the
+change wrote no test, or nothing else that a test can depend on. `unread` is `null`
 where reads cannot be watched. The codes in `reasons` are `broke`,
-`new-tests-fail`, `weakened`, `old-tests-do-not-run`, `gone`, `skipped`,
-`flaky`, `unread`, `base-fails`, `not-run`, `no-change`, `nothing-read` and `no-tests-found`.
+`new-tests-fail`, `weakened`, `old-tests-do-not-run`, `new-tests-pass-without-change`,
+`gone`, `skipped`, `flaky`, `unread`, `base-fails`, `not-run`, `no-change`, `nothing-read` and `no-tests-found`.
 A failure has the same fields as in `temsel check` and `temsel quick`:
 [agents.md](agents.md).
 
@@ -214,6 +292,26 @@ by side and the slow ones in pieces. On a machine with more cores it is less.
 To choose among the tests inside one file, Temsel would have to know what each
 test reads, not each file; it does not.
 
+**The run without the rest of the change** was tried on the last 32 merged
+pull requests of commit-check whose title starts with `fix`, each against its
+parent commit.
+
+| | Pull requests | Tests |
+|---|---|---|
+| wrote no tests, or nothing else: not asked | 2 | |
+| at least one test fails without the fix (`proof`) | 29 | 169 |
+| of those, some new tests pass without the fix too (a `note`) | 18 | 77 |
+| new tests that did not run without the fix: their file imports a name that the fix adds | 4 | 52 |
+| every new test passes without the fix (`NO PROOF`) | 0 | |
+
+In one of the 30 that were asked, none of the 20 new tests ran without the
+fix, so nothing was said of them. Each of the 298 answers was checked against
+a plain `pytest` run on the parent's files with the pull request's `tests/`
+put in: all agree. What the step costs, on three of them with everything run
+afresh, without it and with it: 105 and 115 s, 83 and 105 s, 115 and 111 s, on
+a slower machine than the one of the table above. That is within what two
+runs of the same thing differ by there.
+
 ## What stays as it was
 
 Everything else is there and is for those who ask for it:
@@ -242,7 +340,17 @@ about its result can. It says so in every answer (`"signed": false`).
   one long run, where tests depend on each other across files. Such a test
   shows up as a difference that the plain run does not have.
 - **Tests in the source file** (Rust's `#[cfg(test)]` modules) cannot be told
-  apart from the code they test, so `WEAKENED` is not found for them.
+  apart from the code they test, so `WEAKENED` is not found for them, and
+  they are not run without the rest of the change.
+- **"Fails without the rest of the change" is not "tests the fix well".** A
+  test that fails there for another reason than the fault (it calls a function
+  that the change adds) counts as `proof` too; the message is in the JSON. A
+  test under a new name is a new test: a test that was only renamed passes
+  without the change, and is said so. What is taken back is every changed
+  file that is no test, by where tests are kept (`tests/`, `test_*.py`,
+  `*_test.go`, …): a helper for tests that lives elsewhere is taken back with
+  the code. Each file of tests that the change wrote is run one more time, so
+  a change with tests takes longer than before.
 - **Runners that name no tests** (`npm test`, `make test` with free output)
   give pass or fail for the whole command only. TAP, pytest, cargo, nextest,
   `go test -json` and JUnit files are read.
