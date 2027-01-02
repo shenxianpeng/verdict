@@ -24,7 +24,11 @@ It compares your working tree with where your branch left the main branch.
 `broke` are tests you broke; each has `file`, `line`, `message` and `repro`.
 `weakened` are tests you changed, renamed, removed or skipped that, as they were, fail
 on your code: either take the change to the test back, or say plainly why the
-new expectation is right. `unread` are changed files of code that no test
+new expectation is right. `without_change` says whether the tests you added
+need your change: `fail` are tests that fail without the rest of it (good:
+they show what you fixed), `pass` are new tests that pass without it too. If
+every new test is in `pass`, the answer is `REVIEW`: write a test that fails
+without your change, or say plainly why there is none. `unread` are changed files of code that no test
 opened. `decision` is `null` when nothing differs, or when no test reads what
 you changed: then the tests say nothing about it, and that is not an `ALLOW`.
 This is your own look and nobody else's verdict. Every key:

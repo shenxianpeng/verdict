@@ -2,7 +2,8 @@
 //! no key, nobody to trust. It finds how the tests are run, runs them on the
 //! working directory and on the same directory without the change, and says
 //! what the change did: which tests it broke, which tests it took away or
-//! changed until they passed, and which changed files no test ever opened.
+//! changed until they passed, whether the tests it brings fail without the
+//! rest of it, and which changed files no test ever opened.
 //!
 //! It is fast by not asking twice. What a run answered is remembered for the
 //! tree it ran on. Where tests can be run a file at a time, the files run side
@@ -841,6 +842,52 @@ impl Look<'_> {
         Ok(map.parts)
     }
 
+    /// The tests as the change has them, on the code as another tree has it:
+    /// `parts`, run with `rest`, which is all of the change that is no test, taken back.
+    fn without_the_rest(
+        &self,
+        check: &Check,
+        base: &Map,
+        change: &Map,
+        rest: &[(char, String)],
+        parts: &[String],
+        on: &str,
+    ) -> Result<BTreeMap<String, Part>> {
+        let taken: Vec<String> = rest.iter().map(|(status, path)| format!("{status}{path}")).collect();
+        let more = format!("{}\n{}\n{}\n\n{}", self.now, base.tree, taken.join("\n"), parts.join("\n"));
+        let key = self.key("new", &more, check);
+        if let Some(map) = self.known(&key) {
+            return Ok(map.parts);
+        }
+        (self.say)(&if parts.iter().all(|part| !part.is_empty()) {
+            format!(
+                "running {} as the change has them, on the code of {on} …",
+                plural(parts.len(), "test file", "test files")
+            )
+        } else {
+            format!("running `{}` with the tests of the change, on the code of {on} …", check.run)
+        });
+        let paths = |added: bool| -> Vec<String> {
+            rest.iter()
+                .filter(|(status, _)| (*status == 'A') == added)
+                .map(|(_, path)| path.clone())
+                .collect()
+        };
+        let spec = Spec { tree: base.tree.clone(), restore: paths(false), remove: paths(true) };
+        let ran = self.run_parts(check, parts, &spec, Some(change))?;
+        let map = Map {
+            form: FORM,
+            tree: self.now.to_string(),
+            parts: ran.into_iter().map(|(name, ran)| (name, ran.part)).collect(),
+            at: object::now(),
+            ..Default::default()
+        };
+        if map.parts.values().all(|part| !part.timed_out) {
+            self.keep(&key, &map)?;
+        }
+        Ok(map.parts)
+    }
+
     fn log(&self, part: &Part) -> String {
         String::from_utf8_lossy(&self.store.log(&part.log).unwrap_or_default()).to_string()
     }
@@ -1009,6 +1056,80 @@ fn compare(base: &Map, change: &Map, old: Option<&BTreeMap<String, Part>>) -> Co
     c
 }
 
+/// What the tests of a change say where the rest of the change is not there.
+#[derive(Default)]
+struct Without {
+    /// Pass with the change and fail without the rest of it, each with the part
+    /// it is in, and whether the change brought it (or edited it).
+    fail: Vec<(Failure, String, bool)>,
+    /// Brought by the change, and pass without the rest of it too.
+    pass: Vec<String>,
+    /// Brought by the change, and did not run without the rest of it.
+    not_run: Vec<String>,
+}
+
+/// Every test of a map with its result and the part it is in.
+fn tests_of(map: &Map) -> BTreeMap<&String, (Outcome, &String)> {
+    let mut all = BTreeMap::new();
+    for (name, part) in &map.parts {
+        for (test, outcome) in &part.tests {
+            all.insert(test, (*outcome, name));
+        }
+    }
+    all
+}
+
+/// The files of tests that can say whether the tests of a change need the rest
+/// of it: those the change wrote, and those that hold a test that is new.
+fn parts_to_ask(base: &Map, change: &Map, written: &[&String]) -> Vec<String> {
+    let before = tests_of(base);
+    let mut parts: BTreeSet<&String> =
+        change.parts.keys().filter(|part| part.is_empty() || written.contains(part)).collect();
+    for (test, (outcome, part)) in tests_of(change) {
+        if outcome == Outcome::Pass && !before.contains_key(test) {
+            parts.insert(part);
+        }
+    }
+    parts.into_iter().cloned().collect()
+}
+
+/// `ran`: files of tests as the change has them, run on the code without the
+/// rest of the change. A test that passes with the change and fails there
+/// shows that the change is what makes it pass. A new test that passes there
+/// too shows nothing about the change.
+fn without(base: &Map, change: &Map, ran: &BTreeMap<String, Part>) -> Without {
+    use Outcome::{Fail, Pass};
+    let mut w = Without::default();
+    let before = tests_of(base);
+    let unsure: HashSet<&String> = base
+        .parts
+        .values()
+        .chain(change.parts.values())
+        .chain(ran.values())
+        .flat_map(|part| part.flaky.iter())
+        .collect();
+    for (test, (outcome, part)) in tests_of(change) {
+        let Some(there) = ran.get(part) else { continue };
+        if outcome != Pass || unsure.contains(test) {
+            continue;
+        }
+        let failure = || {
+            let found = there.failures.iter().find(|failure| &failure.test == test).cloned();
+            found.unwrap_or_else(|| Failure { test: test.clone(), ..Default::default() })
+        };
+        match (before.get(test).map(|was| was.0), there.tests.get(test)) {
+            (None, Some(Fail)) => w.fail.push((failure(), part.clone(), true)),
+            (None, Some(Pass)) => w.pass.push(test.clone()),
+            // Passed over there, or its file does not load there, or the run stopped early.
+            (None, _) => w.not_run.push(test.clone()),
+            // It passed as the base has it, so it is the test that was changed.
+            (Some(Pass), Some(Fail)) => w.fail.push((failure(), part.clone(), false)),
+            _ => {}
+        }
+    }
+    w
+}
+
 /// A failure for programs: what the runner said, and what the assertion compared.
 fn failure_json(failure: &Failure, log: &str) -> Value {
     let mut value = serde_json::to_value(failure).unwrap_or_default();
@@ -1159,6 +1280,27 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
         }
 
         let c = compare(&base_map, &change, old.as_ref());
+        // The tests that the change wrote, on the code without the rest of the change:
+        // asked where the rest holds something a test can depend on.
+        let written: Vec<&String> = changed
+            .iter()
+            .filter(|(status, path)| *status != 'D' && test_files.matches(path))
+            .map(|(_, path)| path)
+            .collect();
+        let rest: Vec<(char, String)> =
+            changed.iter().filter(|(_, path)| !test_files.matches(path)).cloned().collect();
+        let matters = rest
+            .iter()
+            .any(|(_, path)| detect::is_code(path) || reads.contains(path) || looks.contains(path));
+        let asked = match !written.is_empty() && matters {
+            true => parts_to_ask(&base_map, &change, &written),
+            false => Vec::new(),
+        };
+        let bare_tests = match asked.is_empty() {
+            true => None,
+            false => Some(look.without_the_rest(check, &base_map, &change, &rest, &asked, on)?),
+        };
+        let w = bare_tests.as_ref().map(|ran| without(&base_map, &change, ran));
         if !c.broke.is_empty() {
             let text = if c.named {
                 format!(
@@ -1201,6 +1343,22 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
                 }
             }
             reason(Decision::Review, "weakened", text, &mut decision);
+        }
+        // Every test that the change brings passes without the rest of it too, and no
+        // other test tells the two apart: then someone should look. Beside a test
+        // that does need the change, such a test is one more test, and is said further down.
+        let no_proof = w.as_ref().filter(|w| {
+            !w.pass.is_empty() && w.fail.is_empty() && w.not_run.is_empty() && c.fixed.is_empty()
+        });
+        if let Some(w) = no_proof {
+            let text = format!(
+                "{} without the rest of the change too, and no test fails without it, so the tests do \
+                 not show that the change does anything",
+                plural(w.pass.len(), "new test passes", "new tests pass")
+            );
+            body.push_str(&format!("NO PROOF  {text}\n"));
+            names_text(&w.pass, &mut body);
+            reason(Decision::Review, "new-tests-pass-without-change", text, &mut decision);
         }
         if let Some(stopped) = &c.old_stopped {
             let text = format!(
@@ -1277,6 +1435,31 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
         if !c.still_failing.is_empty() {
             quiet.push(format!("{} on {on} too", plural(c.still_failing.len(), "fails", "fail")));
         }
+        if let Some(w) = w.as_ref().filter(|w| !w.fail.is_empty()) {
+            body.push_str(&format!(
+                "proof     {} that the change adds or edits {} without the rest of it\n",
+                plural(w.fail.len(), "test", "tests"),
+                if w.fail.len() == 1 { "fails" } else { "fail" }
+            ));
+        }
+        if let Some(w) = w.as_ref().filter(|w| !w.pass.is_empty() && no_proof.is_none()) {
+            body.push_str(&format!(
+                "note      {} without the rest of the change too\n",
+                plural(w.pass.len(), "new test passes", "new tests pass")
+            ));
+            names_text(&w.pass, &mut body);
+        }
+        if let Some(w) = w.as_ref().filter(|w| !w.not_run.is_empty()) {
+            body.push_str(&match w.not_run.len() {
+                1 => "note      1 new test does not run without the rest of the change (its file of tests \
+                      does not load there, or it is passed over), so nothing says whether it needs it\n"
+                    .to_string(),
+                n => format!(
+                    "note      {n} new tests do not run without the rest of the change (their file of tests \
+                     does not load there, or they are passed over), so nothing says whether they need it\n"
+                ),
+            });
+        }
         if !quiet.is_empty() {
             body.push_str(&format!("same      {}\n", quiet.join(" · ")));
         }
@@ -1310,6 +1493,26 @@ pub fn bare(dir: &Path, args: Args, say: &(dyn Fn(&str) + Sync)) -> Result<Answe
                 value
             })
             .collect();
+        said["without_change"] = match (&w, &bare_tests) {
+            (Some(w), Some(ran)) => {
+                let fail: Vec<Value> = w
+                    .fail
+                    .iter()
+                    .take(MOST)
+                    .map(|(failure, part, new)| {
+                        let mut value = failure_json(failure, &log_of(part, ran));
+                        value["new"] = json!(new);
+                        value
+                    })
+                    .collect();
+                json!({
+                    "parts": ran.len(),
+                    "fail": fail, "pass": short_list(&w.pass), "not_run": short_list(&w.not_run),
+                    "counts": {"fail": w.fail.len(), "pass": w.pass.len(), "not_run": w.not_run.len()},
+                })
+            }
+            _ => Value::Null,
+        };
         said["names_tests"] = json!(c.named);
         said["broke"] = json!(failures(&c.broke));
         said["new_failing"] = json!(failures(&c.new_failing));
